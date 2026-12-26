@@ -55,6 +55,7 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
 @app.command()
 def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=board repairs=1', see slm/swarm/bench/run.py."),
           grid: list[str] = typer.Option([], help="A named set of arms: communication, retry, alone, end-to-end."),
+          knobs: str = typer.Option("", help="Added to every arm, such as 'trained=true'."),
           worker: str = "worker", url: str = URL, manager: str = "", manager_url: str = "", bigger: str = "",
           bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, heldout, or names separated by commas."),
           out: Path = Path("out/swarm/results.jsonl"), projects: int = 4, parallel: int = 8,
@@ -72,7 +73,7 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
         def model(name: str, at: str) -> Model:
             return Model(name, at or url, parallel=parallel, cache=cache)
 
-        await run([*arm, *(a for g in grid for a in GRIDS[g])], chosen, out, model(worker, url), model(manager, manager_url) if manager else None,
+        await run([f"{a} {knobs}".strip() for a in [*arm, *(a for g in grid for a in GRIDS[g])]], chosen, out, model(worker, url), model(manager, manager_url) if manager else None,
                   model(bigger, bigger_url) if bigger else None, projects)
 
     asyncio.run(go())

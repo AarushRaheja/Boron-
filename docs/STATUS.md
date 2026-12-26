@@ -31,10 +31,3 @@ picture.
 
 - Gold artifacts are templates with the entity name swapped in, so specialist training gates will look
   better than the model is.
-- `VLLMLoRAClient` defaults to `max_tokens=128`; callers must pass about 1024.
-
-## Next, in order
-
-1. Whoever has the recorded `slm.arch` runs: commit them as `docs/results/` write-ups.
-2. Train the four `spec-*` adapters and the manager; publish the registry.
-3. Run `evaluation run functional-gate`, then `final-heldout`, and fill in PLAN.md's table.

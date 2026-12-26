@@ -53,7 +53,7 @@ class VLLMLoRAClient(LLMClient):
         tracer: Tracer | None = None,
         base_url: str | None = None,
         *,
-        max_tokens: int = 128,
+        max_tokens: int = 1024,
         request_timeout_s: float = 120.0,
         cold_start_timeout_s: float = 600.0,  # total budget for 503/connection retries
         transport: httpx.BaseTransport | None = None,
