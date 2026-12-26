@@ -11,7 +11,7 @@ from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, ExampleSet, Field, Operation
 
-PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Answer with JSON only.
+PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Answer with JSON only, on one line.
 
 entities: every thing the brief describes with a list of fields. name is singular snake_case. Each field is one string:
   name type [required] [unique] [readonly] [default X] [min N] [max N]
@@ -116,8 +116,10 @@ async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: in
 
 def repair(raw: dict) -> dict:
     """Slips that have exactly one sensible reading are fixed here instead of costing another model call."""
-    names = {e.get("name") for e in raw.get("entities", [])}
     for e in raw.get("entities", []):
+        # an empty default is no default, and a link can't have one the brief could mean
+        e["fields"] = [re.sub(r" default (null|None|none)\b", "", f) for f in e.get("fields", [])]
+        e["fields"] = [re.sub(r" default \S+", "", f) if " ref(" in f else f for f in e["fields"]]
         e["fields"] = list(dict.fromkeys(f for f in e.get("fields", []) if f.split(" ")[0] not in ("id", "owner_id", "created_at")))
     helpers = {o.get("name") for o in raw.get("operations", []) if o.get("kind") == "helper"}
     for o in raw.get("operations", []):
@@ -126,8 +128,7 @@ def repair(raw: dict) -> dict:
         if o.get("kind") != "helper" and o.get("name", "").startswith(prefix):
             o["name"] = o["name"][len(prefix):]
         # ref(x) as an input would reject a missing id with 422 before the rule can answer
-        o["inputs"] = [re.sub(r"ref\([a-z0-9_]+\)", "int", f) for f in o.get("inputs", [])]
-    _ = names
+        o["inputs"] = [re.sub(r"ref\([a-z0-9_]+\)", "int", f) for f in o.get("inputs", []) if f.split(" ")[0] != "id"]
     return raw
 
 

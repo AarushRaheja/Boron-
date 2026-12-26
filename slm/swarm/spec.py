@@ -260,7 +260,7 @@ class Example(Strict):
     filled in by code, so a case only states the values that matter."""
 
     row: dict[str, Scalar] = PField(default={}, description="field values of the record before the call")
-    related: list[Related] = PField(default=[], max_length=5, description="other records that exist before the call")
+    related: list[Related] = PField(default=[], max_length=8, description="other records that exist before the call")
     input: dict[str, Scalar] = PField(default={}, description="request fields")
     status: int = PField(description="200 when it succeeds, else the error status from the rule")
     returns: dict[str, Scalar] = PField(default={}, description="fields the answer must have")

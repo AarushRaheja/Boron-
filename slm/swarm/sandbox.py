@@ -19,12 +19,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import asyncpg
 import httpx
 
 HOST = Path(__file__).parent / "_host.py"
+BOOT_TIMEOUT_S = 30
 CALL_TIMEOUT_S = 8.0
 
 
@@ -217,6 +219,26 @@ class Sandbox:
         async with self._sql_lock:  # one connection runs one statement at a time
             await self.admin.execute(sql)
 
+    async def _booted(self, key: str, sock: Path) -> None:
+        why, t0, asked = Path(f"{sock}.why"), time.monotonic(), 0
+        while True:
+            try:
+                _, w = await asyncio.open_unix_connection(str(sock))
+                w.close()
+                return
+            except OSError:
+                pass
+            waited = time.monotonic() - t0
+            if why.exists() and why.read_text():
+                raise AppBroken(why.read_text())
+            if waited > 1 + asked:  # killed by a limit, so it could not say why
+                asked += 1
+                if not (await self._ask({"alive": key}))["alive"] and not why.exists():
+                    raise AppBroken("the app died while starting")
+            if waited > BOOT_TIMEOUT_S:
+                raise AppBroken(f"the app did not start in {BOOT_TIMEOUT_S} s")
+            await asyncio.sleep(0.01)
+
     @contextlib.asynccontextmanager
     async def app(self, files: dict[str, str]):
         """Start a project. Raises AppBroken when its schema doesn't load or it doesn't boot."""
@@ -236,9 +258,8 @@ class Sandbox:
                     await conn.execute(files.get("schema.sql", ""))
                 except asyncpg.PostgresError as e:
                     raise AppBroken(f"schema.sql: {type(e).__name__}: {e}") from None
-                r = await self._ask({"start": key, "tree": str(tree), "sock": str(sock), "dsn": self.cluster.dsn(key)})
-                if "failed" in r:
-                    raise AppBroken(r["why"])
+                await self._ask({"start": key, "tree": str(tree), "sock": str(sock), "dsn": self.cluster.dsn(key)})
+                await self._booted(key, sock)
                 app = App(key, sock, conn)
                 yield app
             finally:
@@ -249,6 +270,7 @@ class Sandbox:
                 await self._run_sql(f"DROP DATABASE {key} WITH (FORCE)")
                 shutil.rmtree(tree, ignore_errors=True)
                 sock.unlink(missing_ok=True)
+                Path(f"{sock}.why").unlink(missing_ok=True)
 
     async def __aexit__(self, *exc) -> None:
         if self.proc and self.proc.returncode is None:

@@ -89,3 +89,26 @@ def report(files: list[Path]) -> None:
             groups.setdefault((r["worker"], r["arm"]), []).append(r)
     for (model, arm), rows in groups.items():
         typer.echo(line(arm, model, rows))
+
+
+@app.command("train-data")
+def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 2500, start: int = 0, tries: int = 2,
+               model: str = typer.Option("", help="The model to be trained: its real failures become repair examples."), url: str = URL) -> None:
+    """Make practice rules with solutions that were run and checked."""
+    from slm.swarm.model import Model
+    from slm.swarm.train.data import build as make_data
+
+    async def go() -> None:
+        m = Model(model, url, parallel=16) if model else None
+        typer.echo(json.dumps(await make_data(out, range(start, start + rules), m, tries)))
+
+    asyncio.run(go())
+
+
+@app.command("train")
+def train_cmd(base: str, out: Path, data: Path = Path("out/swarm/train.jsonl"), epochs: int = 2, rank: int = 32, lr: float = 2e-4,
+              minutes: float = typer.Option(0, help="Stop at this wall time.")) -> None:
+    """Train a worker LoRA on one GPU. Needs torch, transformers and peft."""
+    from slm.swarm.train.lora import train
+
+    typer.echo(json.dumps(train(data, base, out, epochs=epochs, rank=rank, lr=lr, minutes=minutes)))

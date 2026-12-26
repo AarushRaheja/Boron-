@@ -158,7 +158,8 @@ class Dropped(RuntimeError):
     """The connection closed without an answer."""
 
 
-async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, headers: dict, owner: int) -> Outcome:
+async def call(app: App, plan: BackendPlan, op: Operation, ex: Example, headers: dict, owner: int) -> tuple[int, Any]:
+    """Set the example up and make its request: status and answer. A helper's plain value comes back as {"value": x}."""
     await seed(app, plan, op, ex, owner)
     try:
         if op.kind == "helper":
@@ -171,30 +172,33 @@ async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, h
         else:
             r = await app.http.post(op.path().replace("{id}", "1"), headers=headers, json=ex.input)
     except httpx.TimeoutException:
-        return Outcome(False, f"With {describe_case(op, ex)}: it never finished, is there an endless loop?", "hang", crashed=True)
+        return 500, {"crash": "TimeoutError: it never finished, is there an endless loop?"}
     except httpx.HTTPError as e:
         raise Dropped(type(e).__name__) from None
     try:
         body = r.json() if r.content else None
     except ValueError:
         body = r.text
-    if op.kind == "helper" and r.status_code == 200:
-        body = body["value"]
-        if not isinstance(body, dict):
-            body = {"value": body}
+    if op.kind == "helper" and r.status_code == 200 and not isinstance(body["value"], dict):
+        return 200, body
+    return r.status_code, body["value"] if op.kind == "helper" and r.status_code == 200 else body
+
+
+async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, headers: dict, owner: int) -> Outcome:
+    status, body = await call(app, plan, op, ex, headers, owner)
     case = describe_case(op, ex)
-    if r.status_code == 500 and isinstance(body, dict) and "crash" in body:
+    if status == 500 and isinstance(body, dict) and "crash" in body:
         return Outcome(False, f"With {case}: it crashed with {body['crash']}", "crash", crashed=True)
     after = None
     if ex.after:
         row = await app.admin.fetchrow(f"SELECT * FROM {q(plan.entity(op.entity).table)} WHERE id = 1")
         after = {k: (dict(row).get(k) if row else None) for k in ex.after}
-    got = json.dumps([r.status_code, {k: body.get(k) for k in ex.returns} if isinstance(body, dict) else body, after],
+    got = json.dumps([status, {k: body.get(k) for k in ex.returns} if isinstance(body, dict) else body, after],
                      default=str, sort_keys=True)
-    ok_status = r.status_code < 300 if ex.status < 300 else r.status_code == ex.status
+    ok_status = status < 300 if ex.status < 300 else status == ex.status
     if not ok_status:
         want = "success" if ex.status < 300 else f"status {ex.status}"
-        return Outcome(False, f"With {case}: expected {want}, got status {r.status_code} {_show(body)}", got)
+        return Outcome(False, f"With {case}: expected {want}, got status {status} {_show(body)}", got)
     for k, v in ex.returns.items():
         if not isinstance(body, dict) or k not in body:
             return Outcome(False, f"With {case}: the answer must have {k!r}, got {_show(body)}", got)

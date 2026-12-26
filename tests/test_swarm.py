@@ -1,0 +1,264 @@
+"""The swarm without a real model: a scripted server stands in, everything it writes really runs."""
+
+import asyncio
+import json
+import re
+
+import httpx
+import pytest
+
+from slm.swarm.bench.core import grade, reference_files
+from slm.swarm.bench.dev import DEV
+from slm.swarm.bench.heldout import HELDOUT
+from slm.swarm.engine import Swarm, SwarmConfig
+from slm.swarm.manager import make_plan, missed_routes, repair, sound, split_brief
+from slm.swarm.model import Ledger, Model, ModelUnavailable
+from slm.swarm.sandbox import Sandbox, SandboxUnavailable
+from slm.swarm.scaffold import project_files
+from slm.swarm.spec import BackendPlan, Example, Field
+from slm.swarm.worker import BadCode, extract
+
+SHOP = DEV[0]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def scripted(answer) -> Model:
+    """A model whose replies come from answer(system, user, seed)."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        d = json.loads(request.content)
+        text = answer(d["messages"][0]["content"], d["messages"][1]["content"], d["seed"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                                         "usage": {"prompt_tokens": 100, "completion_tokens": 10}})
+
+    return Model("scripted", "http://model", cache=None, transport=httpx.MockTransport(handler))
+
+
+def asked_for(prompt: str) -> str:
+    return re.findall(r"^async def (\w+)\(.*\):$", prompt.split("\n\nYour last version")[0], re.MULTILINE)[-1]
+
+
+async def swarm(answer, box, brief=SHOP, **cfg):
+    s = Swarm(scripted(answer), box, SwarmConfig(**cfg))
+    return s, await s.build(brief.plan(), brief.lines(), brief.examples())
+
+
+@pytest.fixture(scope="module")
+def needs_sandbox():
+    async def probe():
+        async with Sandbox():
+            pass
+    try:
+        run(probe())
+    except (SandboxUnavailable, FileNotFoundError, RuntimeError) as e:
+        pytest.skip(f"no Postgres or sandbox here: {e}")
+
+
+# --- the benchmark has to be fair before any score means anything ------------------
+
+
+@pytest.mark.parametrize("brief", DEV + HELDOUT, ids=lambda b: b.id)
+def test_reference_code_passes_and_empty_code_fails(needs_sandbox, brief):
+    async def go():
+        async with Sandbox() as box:
+            good = await grade(box, brief, reference_files(brief))
+            assert good.works, (good.units, good.base, good.broken)
+            empty = await grade(box, brief, project_files(brief.plan(), {}))
+            assert not empty.works and empty.unit_rate == 0
+            assert not any(empty.base.values()), "the scaffold alone must serve the basic endpoints"
+    run(go())
+
+
+# --- the engine --------------------------------------------------------------------
+
+
+def test_correct_code_is_kept_after_one_call_each(needs_sandbox):
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(lambda s, u, seed: f"```python\n{SHOP.gold()[asked_for(u)]}\n```", box, width=4)
+            assert res.ok and len(res.ledger.calls) == len(SHOP.ops)
+            assert (await grade(box, SHOP, res.files)).works
+            # pay waits for order_total, so two calls of 10 tokens are the longest chain
+            assert res.critical_tokens == 20
+    run(go())
+
+
+def test_more_workers_only_join_after_a_failure(needs_sandbox):
+    def answer(system, user, seed):
+        fn = asked_for(user)
+        if fn == "order_total" and seed < 2:
+            return "```python\nasync def order_total(db, order):\n    return order['nope']\n```"
+        return f"```python\n{SHOP.gold()[fn]}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            s, res = await swarm(answer, box, width=4, repairs=0)
+            unit = res.units["order_total"]
+            assert unit.ok and unit.stage == "fan-out" and unit.tries == 4
+            assert all(u.tries == 1 for fn, u in res.units.items() if fn != "order_total")
+            assert any("order_items" in x for x in s.board.lessons), "the crash names the real columns and links"
+    run(go())
+
+
+def test_repair_sees_the_facts(needs_sandbox):
+    seen = []
+
+    def answer(system, user, seed):
+        fn = asked_for(user)
+        if fn == "order_total" and "Running it showed" not in user:
+            return "```python\nasync def order_total(db, order):\n    return 7\n```"
+        if fn == "order_total":
+            seen.append(user)
+        return f"```python\n{SHOP.gold()[fn]}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, width=1, repairs=1)
+            assert res.units["order_total"].stage == "repair" and res.ok
+    run(go())
+    assert "expected value = 30, got 7" in seen[0]
+
+
+def test_a_failed_helper_does_not_hang_the_rest(needs_sandbox):
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(lambda s, u, seed: "no code today", box, width=2)
+            assert not res.ok and not res.code and all(u.facts for u in res.units.values())
+    run(asyncio.wait_for(go(), 120))
+
+
+def test_a_wrong_model_written_case_is_dropped(needs_sandbox):
+    async def go():
+        async with Sandbox() as box:
+            s = Swarm(scripted(lambda sy, u, seed: f"```python\n{SHOP.gold()[asked_for(u)]}\n```"), box,
+                      SwarmConfig(width=4, trust_examples=False))
+            cases = SHOP.examples()
+            cases["order_cancel"].append(Example(row={"status": "draft"}, status=200, returns={"status": "paid"}))
+            res = await s.build(SHOP.plan(), SHOP.lines(), cases)
+            assert res.units["order_cancel"].ok and len(s.examples["order_cancel"]) == len(cases["order_cancel"]) - 1
+    run(go())
+
+
+def test_generated_code_cannot_reach_the_network(needs_sandbox):
+    src = ("import statistics\nasync def order_total(db, order):\n    s = statistics.sys.modules['socket'].socket()\n"
+           "    s.settimeout(2)\n    s.connect(('1.1.1.1', 80))\n    return 1")
+
+    async def go():
+        async with Sandbox() as box:
+            if box.kind == "off":
+                pytest.skip("running unprotected")
+            _, res = await swarm(lambda s, u, seed: f"```python\n{src}\n```", box, width=1, repairs=0)
+            assert "crashed with OSError" in " ".join(res.units["order_total"].facts)
+    run(go())
+
+
+# --- reading what a worker wrote ----------------------------------------------------
+
+
+def body(src: str, op=0) -> str:
+    return extract(SHOP.plan().operations[op], f"Sure!\n```python\n{src}\n```")
+
+
+def test_missing_awaits_are_put_back():
+    code = body('async def order_total(db, order):\n    return sum(db.get("products", i["product"])["price"] '
+                'for i in db.find("order_items", order=order["id"]))')
+    assert "(await db.get('products', i['product']))['price']" in code and "in await db.find(" in code
+    assert code.count("[(await") == 1  # a generator holding an await became a list
+
+
+def test_misplaced_and_double_awaits_are_fixed():
+    code = body('async def order_total(db, order):\n    return await db.get("products", 1)["price"]')
+    assert code.endswith("return (await db.get('products', 1))['price']")
+    assert body('async def order_total(db, order):\n    return await db.find("products")').count("await") == 1
+
+
+def test_today_as_a_variable_name_still_works():
+    code = body("async def order_total(db, order):\n    today = today()\n    return today")
+    assert "today_date = today()" in code and "return today_date" in code
+
+
+@pytest.mark.parametrize(("src", "why"), [
+    ("async def order_total(db, order)\n    return 1", "SyntaxError"),
+    ("async def total(db, order):\n    return 1", "does not define order_total"),
+    ("async def order_total(db):\n    return 1", "first line must be exactly"),
+    ("async def order_total(db, order):\n    return eval('1')", "not allowed"),
+])
+def test_unusable_replies_say_what_is_wrong(src, why):
+    with pytest.raises(BadCode, match=re.escape(why)):
+        body(src)
+
+
+# --- the manager ---------------------------------------------------------------------
+
+
+def test_the_plan_is_asked_for_again_with_the_exact_gap():
+    good = SHOP.plan().model_dump(mode="json")
+    short = {**good, "operations": [o for o in good["operations"] if o["name"] != "cancel"]}
+    prompts = []
+
+    def answer(system, user, seed):
+        prompts.append(user)
+        return json.dumps(good if "had problems" in user else short)
+
+    plan = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
+    assert {o.fn for o in plan.operations} == {o.fn for o in SHOP.plan().operations}
+    assert len(prompts) == 2 and "asks for POST /api/orders/{id}/cancel, which no operation provides" in prompts[1]
+
+
+def test_reference_plans_cover_their_briefs():
+    for b in DEV + HELDOUT:
+        assert missed_routes(b.plan(), b.lines()) == [], b.id
+
+
+def test_plan_slips_with_one_reading_are_fixed_without_a_call():
+    raw = repair({"entities": [{"name": "a", "fields": ["id int", "n text default null", "b ref(a) default a readonly"]}],
+                  "operations": [{"name": "a_go", "kind": "action", "entity": "a", "inputs": ["id int required", "b ref(a) required"],
+                                  "uses": ["ghost"]}]})
+    assert raw["entities"][0]["fields"] == ["n text", "b ref(a) readonly"]
+    assert raw["operations"][0] | {} == {"name": "go", "kind": "action", "entity": "a", "inputs": ["b int required"], "uses": []}
+
+
+def test_plans_that_cannot_work_are_refused():
+    with pytest.raises(ValueError):
+        BackendPlan.model_validate({"name": "x", "entities": [{"name": "a", "fields": ["b ref(ghost)"]}], "operations": []})
+    with pytest.raises(ValueError):
+        Field.parse("price money")
+
+
+def test_cases_the_rule_contradicts_are_thrown_out():
+    plan, rule = SHOP.plan(), "If it is already cancelled answer 409."
+    cancel = plan.op("order_cancel")
+    assert sound(plan, cancel, Example(row={"status": "cancelled"}, status=409), rule)
+    assert not sound(plan, cancel, Example(row={"status": "cancelled"}, status=404), rule)
+    assert not sound(plan, cancel, Example(row={"status": "gone"}, status=200), rule)
+    assert not sound(plan, cancel, Example(row={}, input={"why": "x"}, status=200), rule)
+
+
+def test_briefs_can_be_pasted_numbered_or_plain():
+    assert split_brief("1. A shop.\n2) Product: name.\n\n- Order: total.") == ["A shop.", "Product: name.", "Order: total."]
+
+
+# --- the model client -----------------------------------------------------------------
+
+
+def test_replies_are_cached_with_what_they_cost(tmp_path):
+    hits = []
+
+    def handler(request):
+        hits.append(1)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}})
+
+    async def go():
+        m = Model("m", "http://x", cache=tmp_path, transport=httpx.MockTransport(handler))
+        a, b, c = await m.ask("s", "u"), await m.ask("s", "u"), await m.ask("s", "u", seed=1)
+        assert (a.tok_in, a.tok_out) == (b.tok_in, b.tok_out) == (5, 2) and c.text == "hi"
+    run(go())
+    assert len(hits) == 2
+
+
+def test_a_refused_request_is_an_error_not_a_score():
+    m = Model("m", "http://x", cache=None, transport=httpx.MockTransport(lambda r: httpx.Response(400, text="too long")))
+    with pytest.raises(ModelUnavailable, match="too long"):
+        run(m.ask("s", "u"))
