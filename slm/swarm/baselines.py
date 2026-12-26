@@ -10,7 +10,7 @@ import asyncio
 import re
 
 from slm.swarm.checks import Report, check
-from slm.swarm.engine import Candidate, SwarmConfig, build_probes
+from slm.swarm.engine import NOTES, Candidate, SwarmConfig, build_probes
 from slm.swarm.model import Ledger, Model
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
@@ -34,7 +34,7 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
                ledger: Ledger) -> tuple[dict[str, str], int]:
     """Best of `width` whole answers, then repairs. Operations are kept one by one, so it gets partial credit too.
     Also returns the tokens on its longest chain of calls: the extra answers are written at the same time."""
-    base = whole_prompt(plan, brief)
+    base = whole_prompt(plan, brief) + NOTES * cfg.notes
     cases = [(op, ex) for op in plan.operations for ex in examples.get(op.fn, [])]
 
     probes = list(build_probes(plan, brief, examples, cfg.probe).values())

@@ -55,6 +55,7 @@ class SwarmConfig:
     trained: bool = False  # the workers were trained for this, so they get the short instructions
     probe: int = COUNT  # made-up situations of each kind to run code on, 0 for none
     agree: int = 1  # how many workers must write code that behaves the same before it is kept
+    notes: bool = False  # workers first restate every condition of the rule as a comment
     judge: bool = False  # a worker settles what is left of a disagreement
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
@@ -133,6 +134,9 @@ def build_probes(plan: BackendPlan, brief: list[str], examples: dict[str, list[E
             for rule in [rule_text(op, brief)]} if count else {}
 
 
+NOTES = "\n\nBegin each function with one short comment line for every condition and every step of its rule, in order. Then write the code."
+
+
 class Swarm:
     def __init__(self, worker: Model, box: Sandbox, cfg: SwarmConfig, *, bigger: Model | None = None,
                  ledger: Ledger | None = None):
@@ -156,7 +160,7 @@ class Swarm:
     async def _draft_all(self, n: int) -> tuple[dict[str, str], int]:
         """One call that writes every operation."""
         plan, cfg = self.board.plan, self.cfg
-        r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else SYSTEM, whole_prompt(plan, self.brief), seed=cfg.seed + n,
+        r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else SYSTEM, whole_prompt(plan, self.brief) + NOTES * cfg.notes, seed=cfg.seed + n,
                                   temperature=cfg.temperature if n else 0.0, max_tokens=cfg.max_tokens * len(plan.operations))
         self.ledger.add("together", "", self.worker.name, r)
         return extract_all(plan, r.text), r.tok_out
@@ -245,7 +249,7 @@ class Swarm:
 
     async def _round(self, op: Operation, tried: list[Candidate], model: Model, jobs: list[tuple[str, int]],
                      fix: Candidate | None = None) -> None:
-        base = task_prompt(self.cfg.level, self.board, op, self.brief)
+        base = task_prompt(self.cfg.level, self.board, op, self.brief) + NOTES * self.cfg.notes
         wait = 0
         if self.cfg.level == "chat" and tried and tried[-1].code:
             best = self._best(tried)
