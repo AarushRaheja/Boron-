@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import re
 
+from slm.swarm.board import rule_text
 from slm.swarm.checks import Report, check
 from slm.swarm.engine import NOTES, Candidate, SwarmConfig, build_probes
 from slm.swarm.model import Ledger, Model
+from slm.swarm.probes import slips
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example
@@ -44,6 +46,8 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
         ledger.add("mono", "", model.name, r)
         code = extract_all(plan, r.text)
         rep = await check(box, project_files(plan, code), plan, cases, probes) if code else Report(broken="no usable function")
+        if cfg.probe and not rep.broken:
+            rep.misses += [f"{op.fn}: {x}" for op in plan.operations if op.fn in code for x in slips(plan, op, rule_text(op, brief), code[op.fn])]
         return Candidate("\n\n".join(code.values()) or None, rep, "mono"), code
 
     def last(n: int) -> int:

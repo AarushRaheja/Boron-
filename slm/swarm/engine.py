@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from slm.swarm.board import LEVELS, Board, rule_text
 from slm.swarm.checks import Probe, Report, check, describe_case
 from slm.swarm.model import Ledger, Model, Reply
-from slm.swarm.probes import COUNT, make_probes
+from slm.swarm.probes import COUNT, make_probes, slips
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
@@ -290,6 +290,8 @@ class Swarm:
         cases = [(op, ex) for ex in self.examples.get(op.fn, [])]
         files = project_files(self.board.plan, {**self.board.code, op.fn: code})
         rep = await check(self.box, files, self.board.plan, cases, [self.probes[op.fn]] if op.fn in self.probes else None)
+        if self.cfg.probe and not rep.broken:
+            rep.misses += slips(self.board.plan, op, rule_text(op, self.brief), code)
         self.board.learn(rep.facts())
         return Candidate(code, rep, stage)
 

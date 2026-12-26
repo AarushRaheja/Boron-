@@ -67,7 +67,7 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
             row["plan"] = plan.model_dump()
             critical = int(ledger.total("tok_out"))
         if extra.get("tests") == "model":
-            got = await asyncio.gather(*[write_examples(manager, plan, o, lines, ledger, extra.get("manager") == "trained") for o in plan.operations])
+            got = await asyncio.gather(*[write_examples(manager, plan, o, lines, ledger, extra.get("manager") == "trained", worker) for o in plan.operations])
             examples = {o.fn: ex for o, ex in zip(plan.operations, got, strict=True)}
         elif extra.get("plan") == "model":
             examples = {k: v for k, v in examples.items() if k in {o.fn for o in plan.operations}}

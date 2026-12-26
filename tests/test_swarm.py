@@ -12,6 +12,7 @@ from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.run import plan_differences
 from slm.swarm.bench.valid import VALID
+from slm.swarm.board import rule_text
 from slm.swarm.checks import check
 from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
 from slm.swarm.manager import (
@@ -24,15 +25,21 @@ from slm.swarm.manager import (
     sound,
     split_brief,
     tidy,
+    write_examples,
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
-from slm.swarm.probes import answer_keys, shape_miss
+from slm.swarm.probes import answer_keys, shape_miss, slips
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
 from slm.swarm.spec import BackendPlan, Example, Field
 from slm.swarm.worker import BadCode, extract
 
 SHOP = DEV[0]
+GYM_RULE = "POST /api/sessions/{id}/book takes member. If credits are below price answer 402. Take price from credits, create the booking and return it."
+GYM = BackendPlan(name="gym", entities=[
+    {"name": "member", "fields": ["name text", "credits int default 0"]}, {"name": "session", "fields": ["title text", "price int"]},
+    {"name": "booking", "fields": ["member ref(member)", "session ref(session)", "state enum(booked,cancelled) default booked readonly"]}],
+    operations=[{"name": "book", "kind": "action", "entity": "session", "on": "one", "inputs": ["member int required"], "lines": [1]}])
 
 
 def run(coro):
@@ -303,6 +310,40 @@ def test_cases_are_read_from_plain_lines():
     assert ex.status == 409 and ex.row == {"status": "paid", "total": 3}
     assert ex.related[0].entity == "product" and ex.related[0].values == {"name": "a, b", "stock": 0}
     assert parse_cases("case 200\n  row total") == []
+
+
+def test_a_record_written_as_a_row_goes_to_the_table_its_fields_are_from():
+    """What the 9B writes. Every case of the gym's booking rule was thrown out for it, and wrong code was reported as fine."""
+    plan, op = GYM, GYM.operations[0]
+    text = "case 402\n  row id=1, name=al, credits=10\n  row title=Yoga, price=20\n  send member=1, title=x\n  then state=booked"
+    ex, = parse_cases(text, plan, op)
+    assert ex.row == {"title": "Yoga", "price": 20} and ex.input == {"member": 1} and not ex.after
+    assert [(r.entity, r.values) for r in ex.related] == [("member", {"name": "al", "credits": 10})]
+    assert sound(plan, op, ex, "answer 402")
+
+
+def test_the_backup_writes_cases_when_none_is_left_where_the_rule_succeeds():
+    op, brief = GYM.operations[0], [GYM_RULE]
+    small = scripted(lambda *_: "case 402\n  send member=1")
+    big = scripted(lambda *_: "case 200\n  row title=Yoga, price=2\n  with member credits=5\n  send member=1\n  get state=booked")
+    assert [x.status for x in run(write_examples(small, GYM, op, brief, Ledger(), True, big))] == [402, 200]
+    assert [x.status for x in run(write_examples(big, GYM, op, brief, Ledger(), True, small))] == [200]
+
+
+def test_a_forgotten_change_and_a_double_insert_are_seen_in_the_code():
+    op = GYM.operations[0]
+    add = "    await db.insert('bookings', member=member, session=session['id'])\n"
+    head = "async def session_book(db, session, member):\n"
+    pay = "    await db.update('members', member, credits=1)\n"
+    assert slips(GYM, op, GYM_RULE, head + pay + add) == []
+    assert "never writes price or credits" in slips(GYM, op, GYM_RULE, head + add)[0]
+    assert "same row twice" in slips(GYM, op, GYM_RULE, head + pay + add + add.replace("await", "return await"))[0]
+
+
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
+def test_no_slip_is_seen_in_reference_code(brief):
+    plan = brief.plan()
+    assert not [x for op in plan.operations for x in slips(plan, op, rule_text(op, brief.lines()), brief.gold()[op.fn])]
 
 
 def test_reference_plans_cover_their_briefs():

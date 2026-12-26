@@ -1,13 +1,15 @@
 """Situations made up from the plan alone, to run code on that no example covers.
 
-Nobody knows the right answer to a probe, so it can't say that code is right. It can say three other things without a model:
+Nobody knows the right answer to a probe, so it can't say that code is right. It can say four other things without a model:
   crash   no rule asks for a crash. Mostly an optional column that is empty.
+  slip    the rule says "Take price from credits" and the code never writes either field, or it adds the same row twice.
   shape   a rule that says {shop, spent} wants those keys, and the answer doesn't have them.
   differ  two workers read the same rule and their code does different things here, so at least one of them is wrong.
 """
 
 from __future__ import annotations
 
+import ast
 import datetime
 import random
 import re
@@ -22,6 +24,38 @@ def answer_keys(rule: str) -> list[str]:
     """The keys a rule names for its answer, as in `Return {done, days}`. Nothing when it names none or several sets."""
     found = re.findall(r"(?<!/)\{\s*(\w+(?:\s*,\s*\w+)*)\s*\}", rule)
     return [k.strip() for k in found[0].split(",")] if len(found) == 1 else []
+
+
+CHANGE = re.compile(r"(?:take\b.*\bfrom|set|add|give|subtract|deduct|increase|decrease|reduce|raise|lower|put)\b(?! up)", re.I)
+
+
+def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
+    """What a changing operation leaves undone or does twice, read from its code. An example can only state what happens to the record in
+    the URL, so a forgotten change to another record would go unseen."""
+    if op.method != "POST":
+        return []
+    tree = ast.parse(code)
+    calls = calls_in(tree, "insert") + calls_in(tree, "update")
+    out = []
+    if not any(k.arg is None for c in calls for k in c.keywords):
+        written = {k.arg for c in calls for k in c.keywords}
+        fields = {f.name for e in plan.entities for f in e.parsed()}
+        for part in re.split(r"[.;,]\s+|\s+and\s+|\s+then\s+", rule):
+            named = [w for w in dict.fromkeys(re.findall(r"\w+", part)) if w in fields]
+            if CHANGE.match(part.strip()) and named and not written & set(named):
+                out.append(f'the rule says "{part.strip(" .")}", but the code never writes {" or ".join(named)}')
+    for block in ast.walk(tree):
+        body = getattr(block, "body", None)
+        for a, b in zip(body, body[1:], strict=False) if isinstance(body, list) else ():
+            adds = [[ast.dump(c) for c in calls_in(x, "insert")] for x in (a, b)]
+            if not isinstance(a, ast.If) and set(adds[0]) & set(adds[1]):
+                out.append("the code adds the same row twice, one right after the other")
+    return out[:2]
+
+
+def calls_in(node: ast.AST, method: str) -> list[ast.Call]:
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == method
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "db"]
 
 
 def shape_miss(keys: list[str], body: object) -> str:

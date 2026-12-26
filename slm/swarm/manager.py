@@ -280,26 +280,37 @@ def test_prompt(plan: BackendPlan, op: Operation, brief: list[str]) -> str:
             + (f"The record in the URL is a {op.entity}." if op.on == "one" else "There is no record in the URL, so use no row or then."))
 
 
-async def write_examples(model: Model, plan: BackendPlan, op: Operation, brief: list[str], ledger: Ledger, trained: bool = False) -> list[Example]:
-    """Cases for one operation. Anything the plan or the rule contradicts is thrown out by code."""
-    rule = rule_text(op, brief)
-    r = await model.ask(TEST_SHORT if trained else TEST_SYSTEM, test_prompt(plan, op, brief), max_tokens=600)
-    ledger.add("test", op.fn, model.name, r)
-    return [ex for ex in parse_cases(r.text) if sound(plan, op, ex, rule)]
+async def write_examples(model: Model, plan: BackendPlan, op: Operation, brief: list[str], ledger: Ledger, trained: bool = False,
+                         backup: Model | None = None) -> list[Example]:
+    """Cases for one operation. Anything the plan or the rule contradicts is thrown out by code. If that leaves no case where the
+    rule succeeds, the backup model is asked too: without one, code that does nothing useful would pass."""
+    rule, out = rule_text(op, brief), []
+    for m, short in ((model, trained), *([(backup, False)] if backup and (trained or backup is not model) else [])):
+        r = await m.ask(TEST_SHORT if short else TEST_SYSTEM, test_prompt(plan, op, brief), max_tokens=600)
+        ledger.add("test", op.fn, m.name, r)
+        out += [ex for ex in parse_cases(r.text, plan, op) if sound(plan, op, ex, rule) and ex not in out]
+        if any(ex.status < 300 for ex in out):
+            break
+    return out
 
 
-def parse_cases(text: str) -> list[Example]:
+def parse_cases(text: str, plan: BackendPlan | None = None, op: Operation | None = None) -> list[Example]:
     """Reads what it can. A case with a line that makes no sense is skipped, not guessed at."""
     raw: list[dict | None] = []
     for line in text.splitlines():
         word, _, rest = line.strip().strip("`").partition(" ")
         if word == "case":
-            raw.append({"status": int(rest), "related": []} if rest.strip().isdigit() else None)
+            raw.append({"status": int(rest), "rows": [], "related": []} if rest.strip().isdigit() else None)
         elif not raw or raw[-1] is None or not word:
             continue
         elif word in ("row", "send", "get", "then"):
             values = _pairs(rest)
-            raw[-1] = None if values is None else raw[-1] | {{"row": "row", "send": "input", "get": "returns", "then": "after"}[word]: values}
+            if values is None:
+                raw[-1] = None
+            elif word == "row":
+                raw[-1]["rows"].append(values)
+            else:
+                raw[-1][{"send": "input", "get": "returns", "then": "after"}[word]] = values
         elif word == "with":
             name, _, rest = rest.partition(" ")
             values = _pairs(rest)
@@ -308,11 +319,34 @@ def parse_cases(text: str) -> list[Example]:
             else:
                 raw[-1]["related"].append({"entity": name, "values": values})
     out = []
-    for x in raw:
+    for x in filter(None, raw):
+        rows = x.pop("rows")
+        if plan and op:
+            _place(plan, op, x, rows)
+        elif rows:
+            x["row"] = rows[-1]
         with contextlib.suppress(ValidationError):
-            if x:
-                out.append(Example.model_validate(x))
+            out.append(Example.model_validate(x))
     return out[:5]
+
+
+def _place(plan: BackendPlan, op: Operation, x: dict, rows: list[dict]) -> None:
+    """Models write every record as a `row`. Its fields say which table it is from, so only the one that fits the URL stays there."""
+    fields = {e.name: {f.name for f in e.parsed()} for e in plan.entities}
+    moved = []
+    for values in rows:
+        values.pop("id", None)
+        fits = [n for n in fields if set(values) <= fields[n]]
+        if op.on == "one" and "row" not in x and (op.entity in fits or not fits):
+            x["row"] = values
+        elif len(fits) == 1:
+            moved.append({"entity": fits[0], "values": values})
+        else:
+            x.setdefault("row", values)
+    x["related"] = moved + x["related"]
+    if not set(x.get("after", {})) <= fields[op.entity]:  # it describes some other record, so it says nothing about this one
+        del x["after"]
+    x["input"] = {k: v for k, v in x.get("input", {}).items() if k in {p.name for p in op.params()}}
 
 
 def cases_text(cases: list[Example]) -> str:
