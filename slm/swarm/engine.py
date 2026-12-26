@@ -2,7 +2,9 @@
 
 For every operation:
   1. one worker answers greedily; if its code passes every check, that is the end of it
-     (with `together`, a single call drafts all operations first, which shares the context between them)
+     (with `together`, one call drafts all operations first, which shares the context between them. If something fails or workers have to
+     agree, `drafts` - 1 more such calls are made at the same time. The best version of each operation is kept, whoever wrote it, and
+     single workers only get the operations no draft solved)
   2. otherwise more workers try independently, up to `width` in total, and the best result is kept
   3. if none passes, `repairs` rounds show a worker the best code and the facts from running it
   4. if that fails too and there is a bigger model, it gets one fresh try and one repair
@@ -45,6 +47,7 @@ class SwarmConfig:
     width: int = 4  # most independent tries per operation, the first one included
     level: str = "board"  # how much workers share, see board.py
     together: bool = False  # one call drafts everything, workers then take only what failed
+    drafts: int = 1  # with together: most drafts of the whole project
     adaptive: bool = True  # add workers only when the first try fails; False always runs all `width`
     repairs: int = 1  # rounds that show the failing code and what running it did
     temperature: float = 0.7
@@ -140,16 +143,34 @@ class Swarm:
         self.board = Board(plan)
         self.brief, self.examples = brief, {k: list(v) for k, v in examples.items()}
         self.probes = build_probes(plan, brief, self.examples, self.cfg.probe)
-        self.drafts, head = {}, 0
+        self.drafts, self.more, head = [], None, 0
         if self.cfg.together:
-            r = await self.worker.ask(SYSTEM, whole_prompt(plan, brief), seed=self.cfg.seed, max_tokens=self.cfg.max_tokens * len(plan.operations))
-            self.ledger.add("together", "", self.worker.name, r)
-            self.drafts, head = extract_all(plan, r.text), r.tok_out
+            code, head = await self._draft_all(0)
+            self.drafts = [code]
         # tokens generated before each operation was finished, waiting included
-        self.clock = {o.fn: head for o in plan.operations}
+        self.head, self.clock = head, {o.fn: head for o in plan.operations}
         units = await asyncio.gather(*[self._unit(op) for op in plan.operations])
         return SwarmResult(plan, dict(self.board.code), {u.fn: u for u in units}, self.ledger,
                            max(self.clock.values(), default=0), list(self.board.lessons))
+
+    async def _draft_all(self, n: int) -> tuple[dict[str, str], int]:
+        """One call that writes every operation."""
+        plan, cfg = self.board.plan, self.cfg
+        r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else SYSTEM, whole_prompt(plan, self.brief), seed=cfg.seed + n,
+                                  temperature=cfg.temperature if n else 0.0, max_tokens=cfg.max_tokens * len(plan.operations))
+        self.ledger.add("together", "", self.worker.name, r)
+        return extract_all(plan, r.text), r.tok_out
+
+    async def _from_drafts(self, op: Operation, tried: list[Candidate]) -> None:
+        """This operation's code out of the whole drafts. The later drafts are made once, when the first operation needs them."""
+        cfg = self.cfg
+        if op.fn in self.drafts[0]:
+            tried.append(await self._run(op, self.drafts[0][op.fn], "together"))
+        if cfg.drafts > 1 and (cfg.agree > 1 or not self._passing(tried)):
+            self.more = self.more or asyncio.ensure_future(asyncio.gather(*[self._draft_all(n) for n in range(1, cfg.drafts)]))
+            got = await self.more
+            tried += await asyncio.gather(*[self._run(op, code[op.fn], "together") for code, _ in got if op.fn in code])
+            self.clock[op.fn] = max(self.clock[op.fn], self.head + max(tok for _, tok in got))
 
     # --- one operation -------------------------------------------------------
 
@@ -169,8 +190,8 @@ class Swarm:
     async def _search(self, op: Operation, tried: list[Candidate]) -> Candidate:
         cfg = self.cfg
         first = 1 if cfg.adaptive else cfg.width
-        if op.fn in self.drafts:
-            tried.append(await self._run(op, self.drafts[op.fn], "together"))
+        if self.drafts:
+            await self._from_drafts(op, tried)
         if not self._passing(tried):
             await self._round(op, tried, self.worker, [("draft", i) for i in range(first)])
         if not self._passing(tried) and cfg.width > first:
@@ -192,7 +213,7 @@ class Swarm:
         cfg = self.cfg
         while True:
             groups = self._groups(tried)
-            asked = sum(c.stage in ("draft", "fan-out", "second") for c in tried)
+            asked = sum(c.stage in ("together", "draft", "fan-out", "second") for c in tried)
             more = min(cfg.agree - len(groups[0]), cfg.width - asked)
             if more <= 0:
                 break

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One call drafts the whole project, then workers take only the operations that fail.
+# Generalists draft the whole project at the same time, the best version of each operation is kept, single workers do what is left.
 #   bash slm/swarm/kaggle_together.sh <port> <model> <results file> [seed...]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -8,7 +8,8 @@ unset PYTHONPATH
 port=$1 model=$2 out=$3; shift 3
 arms=()
 for s in "${@:-0}"; do
-  for a in "width=1 repairs=1" "width=1 repairs=3" "width=3 repairs=3" "width=3 repairs=3 agree=2" "width=3 repairs=3 agree=2 judge=true"; do
+  for a in "width=1 repairs=3" "drafts=2 width=1 repairs=3" "drafts=4 width=1 repairs=3" "drafts=6 width=1 repairs=3" \
+           "drafts=3 width=3 repairs=3 agree=2" "drafts=4 width=4 repairs=3 agree=2 judge=true"; do
     arms+=(--arm "swarm level=board together=true $a seed=$s")
   done
 done

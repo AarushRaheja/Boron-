@@ -469,3 +469,22 @@ def test_a_judge_sees_where_two_versions_part(needs_sandbox):
             assert len(seen) == 1 and "Version B: refuses with status 400" in seen[0]
             assert "end_reading <= van" in res.code["van_trip"]
     run(go())
+
+
+def test_whole_drafts_are_mixed_and_made_only_when_needed(needs_sandbox):
+    """Each draft gets half of the operations right. Together they have them all, without a single repair."""
+    gold = SHOP.gold()
+    first = set(list(gold)[:2])
+
+    def answer(system, user, seed):
+        assert "Write every function below" in user, "no single worker is needed"
+        return "```python\n" + "\n\n".join(c if (fn in first) == (seed == 0) else c.splitlines()[0] + "\n    return missing"
+                                            for fn, c in gold.items()) + "\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, together=True, drafts=3)
+            assert res.ok and len(res.ledger.calls) == 3 and res.critical_tokens == 20
+            _, res = await swarm(lambda s, u, seed: "```python\n" + "\n\n".join(gold.values()) + "\n```", box, together=True, drafts=3)
+            assert res.ok and len(res.ledger.calls) == 1
+    run(go())

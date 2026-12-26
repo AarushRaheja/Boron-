@@ -31,8 +31,9 @@ Only fastapi, pydantic, asyncpg and the standard library are installed."""
 
 
 async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, brief: list[str], examples: Cases,
-               ledger: Ledger) -> dict[str, str]:
-    """Best of `width` whole answers, then repairs. Operations are kept one by one, so it gets partial credit too."""
+               ledger: Ledger) -> tuple[dict[str, str], int]:
+    """Best of `width` whole answers, then repairs. Operations are kept one by one, so it gets partial credit too.
+    Also returns the tokens on its longest chain of calls: the extra answers are written at the same time."""
     base = whole_prompt(plan, brief)
     cases = [(op, ex) for op in plan.operations for ex in examples.get(op.fn, [])]
 
@@ -45,15 +46,21 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
         rep = await check(box, project_files(plan, code), plan, cases, probes) if code else Report(broken="no usable function")
         return Candidate("\n\n".join(code.values()) or None, rep, "mono"), code
 
+    def last(n: int) -> int:
+        return max(c.tok_out for c in ledger.calls[-n:])
+
     tried = [await attempt(base, cfg.seed, 0.0)]
+    chain = last(1)
     if not tried[0][0].ok and cfg.width > 1:
         tried += await asyncio.gather(*[attempt(base, cfg.seed + i, cfg.temperature) for i in range(1, cfg.width)])
+        chain += last(cfg.width - 1)
     for n in range(cfg.repairs):
         best = max(tried, key=lambda t: t[0].score())
         if best[0].ok:
             break
         tried.append(await attempt(retry_prompt(base, best[0].code, best[0].report.facts()), cfg.seed + 100 + n, cfg.temperature))
-    return max(tried, key=lambda t: t[0].score())[1]
+        chain += last(1)
+    return max(tried, key=lambda t: t[0].score())[1], chain
 
 
 async def raw(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, brief: list[str], examples: Cases,

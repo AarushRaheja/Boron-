@@ -79,7 +79,8 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
             row["stages"] = {u.fn: u.stage for u in res.units.values()}
             row["code"] = res.code
         elif kind == "mono":
-            code = await mono(worker, box, cfg, plan, lines, examples, ledger)
+            code, chain = await mono(worker, box, cfg, plan, lines, examples, ledger)
+            critical = (critical or 0) + chain
             files, row["code"] = project_files(plan, code), code
         elif kind == "raw":
             files = await raw(worker, box, cfg, plan, lines, examples, ledger, HOUSE_RULES)
