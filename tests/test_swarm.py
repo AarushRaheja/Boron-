@@ -292,6 +292,8 @@ def test_replies_are_cached_with_what_they_cost(tmp_path):
     hits = []
 
     def handler(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(404)
         hits.append(1)
         return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}})
 
