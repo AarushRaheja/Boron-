@@ -20,4 +20,6 @@ for _ in $(seq 240); do curl -sf "localhost:$port/health" >/dev/null && { echo "
 tail -n 40 "/tmp/serve-$port.log"; exit 1
 S
 chmod +x /tmp/serve
+# Kaggle's container allows no namespaces. The notebook VM is thrown away afterwards and holds nothing of ours.
+export SLM_SANDBOX=off
 /tmp/swarm/bin/python -m slm.swarm bench --arm reference --arm null --out /tmp/controls.jsonl
