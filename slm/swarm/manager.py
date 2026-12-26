@@ -128,26 +128,23 @@ def missed_routes(plan: BackendPlan, brief: list[str]) -> list[str]:
     return out
 
 
-def missed_things(raw: dict, brief: list[str]) -> list[tuple[str, str]]:
-    """Tables the brief describes ("Order item: qty (...)") and the plan left out: the name, and the fields as the brief says them."""
+def missed_things(raw: dict, brief: list[str]) -> dict[str, str]:
+    """Tables the brief describes ("Order item: qty (...)") that the plan left out, with their line."""
     have = {e["name"] for e in raw["entities"]}
-    out = []
-    for line in brief:
-        m = re.match(r"([A-Z]\w*(?: \w+){0,2}): (\w+ \(.*)", line)
-        if m and (name := m.group(1).lower().replace(" ", "_")) not in have:
-            out.append((name, m.group(2)))
-    return out
+    named = {m.group(1).lower().replace(" ", "_"): x for x in brief if (m := re.match(r"([A-Z]\w*(?: \w+){0,2}): \w+ \(", x))}
+    return {k: v for k, v in named.items() if k not in have}
 
 
 async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, system: str) -> dict:
-    """A small manager sometimes skips a table. It is asked for that one alone, which costs a fraction of a new plan.
-    The table is called Record in that question: "Vote" or "Order" alone reads as something to do."""
+    """A small manager sometimes skips a table. It is asked for that line alone, which costs a fraction of a new plan.
+    Only that table is taken from the answer: with so little to go on, the model likes to invent others."""
     missed = missed_things(raw, brief)
-    asked = await asyncio.gather(*(model.ask(system, plan_prompt([brief[0], f"Record: {fields}"]), max_tokens=300) for _, fields in missed))
-    for (name, _), r in zip(missed, asked, strict=True):
+    asked = await asyncio.gather(*(model.ask(system, plan_prompt([brief[0], x]), max_tokens=300) for x in missed.values()))
+    for name, r in zip(missed, asked, strict=True):
         ledger.add("plan", "", model.name, r)
+        own = re.search(rf"^thing {name}\n(?:[ \t]+.*(?:\n|\Z))+", r.text, re.MULTILINE)
         with contextlib.suppress(ValueError):
-            raw["entities"].append({"name": name, "fields": parse_plan(r.text, brief)["entities"][0]["fields"]})
+            raw["entities"] += parse_plan(own.group() if own else "", brief)["entities"]
     return raw
 
 

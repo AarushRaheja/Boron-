@@ -257,12 +257,12 @@ def test_a_skipped_table_is_asked_for_alone_and_a_flipped_route_is_fixed():
 
     def answer(system, user, seed):
         prompts.append(user)
-        return table.replace("order_item", "record") if len(prompts) > 1 else good.replace(table, "").replace("ask product low_stock", "do product low_stock")
+        return f"thing order\n  items int[] many\n{table}" if len(prompts) > 1 else good.replace(table, "").replace("ask product low_stock", "do product low_stock")
 
     got = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
     assert {e.name for e in got.entities} == {e.name for e in SHOP.plan().entities}
     assert {(o.fn, o.kind) for o in got.operations} == {(o.fn, o.kind) for o in SHOP.plan().operations}
-    assert len(prompts) == 2 and "2. Record: " in prompts[1] and len(prompts[1].splitlines()) == 3
+    assert len(prompts) == 2 and "2. Order item: " in prompts[1] and len(prompts[1].splitlines()) == 3
 
 
 def test_the_plan_is_asked_for_again_with_the_exact_gap():
