@@ -1,0 +1,9 @@
+1. Bookings for a small climbing gym.
+2. Member: name (text, required); credits (whole number, starts as 0, at least 0); banned (true or false, starts as false).
+3. Session: title (text, required); day (date, required); places (whole number, required, at least 1); price (whole number, required, at least 0).
+4. Booking: member (the id of a member, required); session (the id of a session, required); state (one of booked, cancelled, starts as booked, set by the system).
+5. Shared calculation places_left. Places of the session minus its bookings with state booked.
+6. POST /api/sessions/{id}/book takes member (whole number, required). If the member does not exist answer 404. A banned member answers 403. If places_left is 0 answer 409. If the member already has a booked booking for this session answer 409. If the member has fewer credits than price answer 402. Take price from credits, create the booking and return it.
+7. POST /api/bookings/{id}/cancel. A booking that is already cancelled answers 409. Set state to cancelled, give the price of the session back to the member as credits, and return the booking.
+8. GET /api/sessions/{id}/guests. Return the names of the members with a booked booking for the session, in alphabetical order.
+9. GET /api/members/spending. For every member with at least one booked booking return {name, bookings, spent}: how many booked bookings and the sum of their session prices. Highest spent first, then by name.

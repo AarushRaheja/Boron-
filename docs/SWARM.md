@@ -25,7 +25,17 @@ brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, c
 | Engine | no | Starts whatever is ready, adds workers after a failure, stops when a check passes. | `engine.py` |
 | Sandbox | no | Boots each candidate with its own database and no network, and answers with facts. | `sandbox.py`, `checks.py` |
 
-## How workers communicate
+## How the workers work together
+
+1. **Drafts.** One worker drafts every rule in one call. If anything fails, `drafts` - 1 more workers do the same at the same time (3 in
+   all by default). Rules that share a context are cheaper and better in one call than in one call each.
+2. **Pick.** The best version of each rule is kept, whoever wrote it. A project can end up with code from three drafts.
+3. **Specialists.** A rule that no draft got right goes to a single worker with only that rule, then to `repairs` rounds that show the
+   code and what running it did ("With order {...}: expected total = 30, got 0").
+4. **Backup.** With `bigger` set, only what is still failing goes to the larger model.
+
+Passing code is never overwritten. Before writing, a worker restates every condition of a rule as a comment (`notes`). That is thrown away
+afterwards, but it is what stops most misreadings.
 
 They don't chat. They leave finished work and errors on the board, and each prompt is built from it. `level` sets how much:
 
@@ -36,29 +46,29 @@ They don't chat. They leave finished work and errors on the board, and each prom
 | `board` | plus the code of those calculations once it passed, and errors other workers hit |
 | `chat` | plus everyone's current code and a teammate's review of its draft |
 
-## What happens to one rule
+## What counts as passing
 
-1. One worker answers greedily. If every check passes, that is the only call.
-2. If not, more workers try independently, up to `width` in all. The best result is kept; ties go to the behaviour most agree on.
-3. Then `repairs` rounds show a worker the best code and what running it did ("With order {...}: expected total = 30, got 0").
-4. With `bigger` set, only what is still failing goes to the larger model.
+The cases given, plus 24 probes (`probes.py`): situations made up from the plan, half of them random and half one small step away from a
+case. Nobody knows the right answer to a probe, but code may not crash on it, and if the rule says `{shop, spent}` the answer has to have
+those keys. Before probes, 157 of 242 wrong endpoints had passed every check the swarm had, and nothing ever tried to fix them.
 
-`together` starts with one call that drafts every function, and sends workers only to what failed. Passing code is never overwritten.
+`agree` and `judge` go further and compare what different workers' code does on the probes. They are off: see the results.
 
-Mistakes that have one possible fix are fixed by code, not by another call: a missing `await`, `today = today()`, a returned row
-that is out of date, a plan input called `id`.
+Mistakes that have one possible fix are fixed by code, not by another call: a missing `await`, `today = today()`, a returned row that is out
+of date, and anything in the plan that contradicts what the brief says outright.
 
 ## Use it
 
 ```
 uv sync                                   # needs Postgres 14 or newer installed; it starts its own temporary server
 llama-server -m model.gguf --port 8080    # or vLLM, Ollama, OpenRouter: anything OpenAI-compatible
-uv run slm swarm build brief.txt --out out/shop
-uv run slm swarm bench --grid communication --worker my-model
-uv run slm swarm report out/swarm/results.jsonl
+uv run slm swarm build slm/swarm/examples/gym.txt --out out/gym --worker my-model
+uv run slm swarm bench --briefs valid --arm "swarm level=board together=true drafts=3 width=1 repairs=3" --worker my-model
+uv run slm swarm report out/swarm/results.jsonl --mean
 ```
 
-A brief is one statement per line: what it is, each thing with its fields, and each rule. See `slm/swarm/bench/dev.py` for eight.
+`--manager manager --manager-url ... --manager-trained` puts the trained small manager in front. A brief is one statement per line: what it
+is, each thing with its fields, and each rule. The corrections to a plan rely on that form.
 
 ## Train it
 
@@ -67,8 +77,14 @@ part is a sentence and the code that does it. Every solution is run on random si
 checks. With `--model`, the model's own failures on those rules become repair examples. `--manager` makes plan and test-case
 examples instead. `slm swarm train` trains a LoRA on one free Kaggle T4; `slm/swarm/kaggle.sh` sets the notebook up.
 
+`--own` teaches a model its own passing answers instead of ours. It is built and tested but no model was trained with it yet. The two rounds
+that learned from our answers made workers worse on new briefs, so workers run untrained. The manager's training did carry over.
+
 ## The benchmark
 
-Eight briefs for tuning (`bench/dev.py`) and six held out (`bench/heldout.py`). A project works only if every operation passes its
-hidden tests and the basic endpoints, sign-in and isolation tests pass too. The reference code passes all 14; an empty project
-passes no operation. Workers see a few public examples, never the hidden tests.
+Eight briefs for tuning (`bench/dev.py`), seven for comparing recipes (`bench/valid.py`) and six held out (`bench/heldout.py`). A project
+works only if every operation passes its hidden tests and the basic endpoints, sign-in and isolation tests pass too. The reference code
+passes all 21; an empty project passes no operation. Workers see a few public cases, never the hidden tests. Failures on the validation
+briefs were read while building the probes, so those count as tuning briefs now. The held-out ones were scored twice and never read.
+
+Results: [docs/results/2026-12-26-backend-swarm.md](results/2026-12-26-backend-swarm.md). The `kaggle*.sh` scripts reproduce them on Kaggle.
