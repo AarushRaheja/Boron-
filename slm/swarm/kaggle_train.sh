@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Trains a worker and a manager LoRA, side by side on two T4s, then scores them. Needs kaggle.sh first.
+# Run it again after a failure: finished steps are kept.
 # MANAGER_GPU=0 trains the manager after the worker, which leaves the second GPU free for something else.
 #   nohup bash slm/swarm/kaggle_train.sh Qwen/Qwen2.5-Coder-1.5B-Instruct /kaggle/working/loras > /tmp/train.log 2>&1 &
 set -uo pipefail
@@ -10,16 +11,23 @@ base=$1 out=$2 train="/tmp/vllm/bin/python -m slm.swarm train $1"
 mkdir -p "$out"
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 
-curl -sf localhost:8000/health >/dev/null || /tmp/serve 0 8000 "$base" || exit 1
-python -m slm.swarm train-data --rules 6000 --check 700 --model "$base" --url http://localhost:8000 --out "$out/write.jsonl"
-say "worker data ready"
+have() { [ -e "$1/adapter_model.safetensors" ]; }
+
+if [ ! -e "$out/write.done" ]; then
+  curl -sf localhost:8000/health >/dev/null || /tmp/serve 0 8000 "$base" || exit 1
+  python -m slm.swarm train-data --rules 6000 --check 700 --model "$base" --url http://localhost:8000 --out "$out/write.jsonl" || exit 1
+  touch "$out/write.done"; say "worker data ready"
+fi
 pkill -f "vllm serve.*--port 8000"; sleep 15
-CUDA_VISIBLE_DEVICES=0 $train "$out/worker" --data "$out/write.jsonl" --minutes "${WORKER_MINUTES:-50}" > "$out/worker.log" 2>&1 & worker=$!
-(python -m slm.swarm train-data --manager --rules 3000 --check 1500 --out "$out/plan.jsonl" && say "manager data ready"
+(have "$out/worker" || CUDA_VISIBLE_DEVICES=0 $train "$out/worker" --data "$out/write.jsonl" --minutes "${WORKER_MINUTES:-50}" > "$out/worker.log" 2>&1) & worker=$!
+(have "$out/manager" && exit
+  python -m slm.swarm train-data --manager --rules 3000 --check 1500 --out "$out/plan.jsonl" && say "manager data ready"
   if [ "${MANAGER_GPU:-1}" = 0 ]; then while kill -0 $worker 2>/dev/null; do sleep 5; done; fi
   CUDA_VISIBLE_DEVICES=${MANAGER_GPU:-1} $train "$out/manager" --data "$out/plan.jsonl" --minutes "${MANAGER_MINUTES:-40}" > "$out/manager.log" 2>&1) & manager=$!
-wait $worker; tail -n 1 "$out/worker.log"; say "worker trained"
-wait $manager; tail -n 1 "$out/manager.log"; say "manager trained"
+wait $worker; have "$out/worker" || { tail -n 3 "$out/worker.log"; say "worker training failed"; exit 1; }
+say "worker trained"
+wait $manager; have "$out/manager" || { tail -n 3 "$out/manager.log"; say "manager training failed"; exit 1; }
+say "manager trained"
 
 /tmp/serve 0 8000 "$base" --enable-lora --max-lora-rank 32 --lora-modules "worker=$out/worker" "manager=$out/manager" || exit 1
 bench() { python -m slm.swarm bench "$@" --worker worker --manager manager --url http://localhost:8000 --manager-url http://localhost:8000 \

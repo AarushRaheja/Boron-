@@ -14,6 +14,17 @@ from slm.swarm.worker import SHORT_SYSTEM, SYSTEM
 from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
 
 
+def answer_loss(lm, ids, mask, labels):
+    """Mean loss over the answer's tokens. Only those get vocabulary scores: for four 1,700-token rows, scoring the prompts too
+    takes 4 GB more, which a T4 doesn't have."""
+    import torch
+
+    hidden = lm.model(input_ids=ids, attention_mask=mask).last_hidden_state[:, :-1]
+    want = labels[:, 1:]
+    keep = want != -100
+    return torch.nn.functional.cross_entropy(lm.lm_head(hidden[keep]).float(), want[keep])
+
+
 def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, lr: float = 2e-4, batch: int = 16, micro: int = 4,
           max_len: int = 2048, seed: int = 0, minutes: float = 0,
           short_prompt: bool = True, four_bit: bool = False) -> dict:
@@ -67,7 +78,7 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
                 part = group[j:j + micro]
                 ids, labels, mask = (torch.tensor(t, device="cuda") for t in pad_batch(part, pad))
                 with torch.autocast("cuda", dtype=half):
-                    loss = model(input_ids=ids, attention_mask=mask, labels=labels).loss
+                    loss = answer_loss(model.get_base_model(), ids, mask, labels)
                 share = sum(target_tokens(y) for _, y in part) / n
                 scaler.scale(loss * share).backward()
                 total += loss.item() * share
