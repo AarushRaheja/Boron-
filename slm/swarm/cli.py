@@ -121,7 +121,7 @@ def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 5000, sta
 
 
 @app.command("train")
-def train_cmd(base: str, out: Path, data: Path = Path("out/swarm/train.jsonl"), epochs: int = 2, rank: int = 32, lr: float = 2e-4,
+def train_cmd(base: str, out: Path, data: Path = Path("out/swarm/train.jsonl"), epochs: int = 1, rank: int = 32, lr: float = 1e-4,
               minutes: float = typer.Option(0, help="Stop at this wall time."),
               short_prompt: bool = typer.Option(True, help="Train on the short instructions; run with trained=true then."),
               four_bit: bool = typer.Option(False, help="QLoRA: the base in 4 bits. Fits a 7B on a 16 GB GPU, needs bitsandbytes."),

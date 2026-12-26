@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import random
+import re
 from dataclasses import dataclass, field
 
 from slm.swarm.bench.core import _english
@@ -34,6 +35,12 @@ DATE = ["due_on", "starts_on", "expires_on", "checked_on", "ends_on", "opened_on
 STATUS = [["new", "running", "done"], ["planned", "live", "over"], ["idle", "busy", "broken"], ["queued", "sent", "failed"],
           ["draft", "approved", "rejected"], ["waiting", "loaded", "shipped"], ["green", "amber", "red"], ["open", "held", "closed"],
           ["raw", "cooked", "served"], ["unpaid", "partial", "settled"]]
+MOST = ["max_active", "allowance", "headroom", "top_count", "per_day"]
+MARK = ["rating", "result", "reading", "stars", "outcome"]
+SPAN = [("from_date", "until_date"), ("begins", "finishes"), ("first_date", "last_date"), ("opens", "shuts")]
+OFF = ["void", "withdrawn", "skipped", "refused", "dropped"]
+PRIOR = ["after", "follows", "waits_for", "needs"]
+PICK = ["favourite", "chosen", "best_id", "leading"]
 VERBS = ["approve", "start", "finish", "load", "settle", "refresh", "charge", "release", "check_in", "advance", "record", "swap", "boost",
          "tidy", "process", "register", "attach", "confirm", "adjust", "reset", "launch", "wrap_up", "split", "grab", "sync"]
 NOUNS = ["overview", "totals", "ranking", "stats", "listing", "breakdown", "numbers", "digest", "progress", "highlights", "outlook"]
@@ -59,15 +66,19 @@ class World:
         self.flag, self.cflag, self.bflag = r.sample(FLAG, 3)
         self.date, self.bdate = r.sample(DATE, 2)
         self.st, self.bst = r.sample(STATUS, 2)
+        self.most, self.mark = r.choice(MOST), r.choice(MARK)
+        self.begin, self.end = r.choice(SPAN)
+        self.off, self.prior, self.pick = r.choice(OFF), r.choice(PRIOR), r.choice(PICK)
         self.entities = [
             Entity(name=self.a, fields=[f"{self.name} text required", f"{self.num} int default 0 min 0", f"{self.cap} int default 5 min 0",
                                         f"{self.flag} bool default false", f"status enum({','.join(self.st)}) default {self.st[0]}",
-                                        f"{self.date} date"]),
+                                        f"{self.date} date", f"{self.pick} int"]),
             Entity(name=self.c, fields=[f"{self.cname} text required", f"{self.price} int required min 0",
-                                        f"{self.stock} int default 0 min 0", f"{self.cflag} bool default true"]),
+                                        f"{self.stock} int default 0 min 0", f"{self.cflag} bool default true", f"{self.most} int default 3 min 0"]),
             Entity(name=self.b, fields=[f"{self.a} ref({self.a}) required", f"{self.c} ref({self.c}) required",
                                         f"{self.qty} int default 1 min 0", f"state enum({','.join(self.bst)}) default {self.bst[0]}",
-                                        f"{self.bdate} date"]),
+                                        f"{self.bdate} date", f"{self.begin} date", f"{self.end} date", f"{self.off} bool default false",
+                                        f"{self.mark} int min 0", f"{self.prior} ref({self.b})"]),
         ]
 
     # --- building blocks ---
@@ -175,6 +186,7 @@ def g_dates(w: World) -> None:
     a, b = w.ask("first_day date required"), w.ask("last_day date required")
     w.say(f"If {b} is not after {a} answer 400.", f"Answer 400 unless {b} is later than {a}.")
     w.fail(f"{b} <= {a}", 400, "the dates are the wrong way round")
+    w.have.add("ordered")
 
 
 def g_overlap(w: World) -> None:
@@ -189,7 +201,98 @@ def g_unfinished(w: World) -> None:
     w.fail(f'any(x["state"] != "{s}" for x in {w.children()})', 409, f"some {w.B} are not {s}")
 
 
+def g_linked_full(w: World) -> None:
+    """The limit is on the linked row, and what counts towards it hangs off other parents too."""
+    c = w.other()
+    s = w.r.choice(w.bst)
+    w.say(f"If the {w.c} already has {w.most} or more {s} {w.B} answer 409.",
+          f"Answer 409 when the number of {s} {w.B} of that {w.c}, on any {w.a}, has reached the {w.c}'s {w.most}.",
+          f"A {w.c} can have at most {w.most} {s} {w.B}: one more answers 409.")
+    w.do(f'{s}_rows = await db.find("{w.B}", {w.c}={w.c}, state="{s}")')
+    w.fail(f'len({s}_rows) >= {c}["{w.most}"]', 409, f"{w.c} is full")
+
+
+def g_sum_full(w: World) -> None:
+    n = w.ask(f"{w.qty} int required min 1")
+    w.say(f"If the {w.qty} of all its {w.B} together plus {n} is more than its {w.cap} answer 409.",
+          f"Answer 409 when {n} on top of the {w.qty} its {w.B} already have would go over the {w.a}'s {w.cap}.")
+    w.fail(f'sum(x["{w.qty}"] for x in {w.children()}) + {n} > {w.a}["{w.cap}"]', 409, f"over the {w.cap}")
+
+
+def clash(w: World, a: str, b: str) -> str:
+    return f'any(not x["{w.off}"] and x["{w.begin}"] < {b} and {a} < x["{w.end}"] for x in {w.children()})'
+
+
+def g_span(w: World) -> None:
+    a, b = w.ask("first_day date required"), w.ask("last_day date required")
+    w.say(f"If a {w.b} of the {w.a} that isn't {w.off} overlaps the time from {a} to {b} answer 409; one may start on the day another ends.",
+          f"Answer 409 when {a} to {b} overlaps {w.begin} to {w.end} of one of its {w.B}, ignoring {w.off} ones. Touching ends don't overlap.")
+    w.fail(clash(w, a, b), 409, "those days are taken")
+
+
 # --- changes --------------------------------------------------------------------
+
+
+def e_book(w: World) -> None:
+    if not w.once("create"):
+        return
+    w.other()
+    a, b = w.ask("first_day date required"), w.ask("last_day date required")
+    w.say(f"Create a {w.b} for the {w.a} and {w.c} from {a} to {b} with {w.qty} = the number of days between them, 0 at least.",
+          f"Add a {w.b} with that {w.c}, {w.begin} {a}, {w.end} {b}, and the days in between as {w.qty} (never below 0).")
+    w.do(f'made = await db.insert("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c}, {w.begin}={a}, {w.end}={b}, {w.qty}=max(0, ({b} - {a}).days))')
+    w.have.add("made")
+
+
+def e_put(w: World) -> None:
+    """Add to the row that is there, or make it."""
+    if not w.once("create"):
+        return
+    w.other()
+    n = w.ask(f"{w.qty} int required min 1")
+    w.say(f"Add {n} to the {w.qty} of the {w.a}'s {w.b} for that {w.c}, or create the {w.b} if there is none.",
+          f"If it has no {w.b} for the {w.c} yet, create one with {n}; otherwise raise the {w.qty} of the existing one by {n}.")
+    w.do(f'found = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c})', "if found:",
+         f'    made = await db.update("{w.B}", found[0]["id"], {w.qty}=found[0]["{w.qty}"] + {n})', "else:",
+         f'    made = await db.insert("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c}, {w.qty}={n})')
+    w.have.add("made")
+
+
+def e_log(w: World) -> None:
+    if not w.once("create") or not w.once("set:num"):
+        return
+    w.other()
+    n = w.ask(f"{w.qty} int required min 1")
+    up = w.r.random() < 0.5
+    w.say(f"{'Add' if up else 'Subtract'} {n} {'to' if up else 'from'} {w.num}{'' if up else ' (0 at the lowest)'} and record it as a {w.b} with the {w.c} and the {w.qty}.")
+    now = f'{w.a}["{w.num}"] + {n}' if up else f'max(0, {w.a}["{w.num}"] - {n})'
+    w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}={now})', f'made = await db.insert("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c}, {w.qty}={n})')
+
+
+def e_pick(w: World) -> None:
+    if not w.once("set:pick"):
+        return
+    by_sum = w.r.random() < 0.5
+    what = f"the highest total {w.qty} in its {w.B}" if by_sum else f"the most {w.B} on this {w.a}"
+    w.say(f"Set {w.pick} to the id of the {w.c} with {what}, or to null when there are no {w.B} or the first place is shared.",
+          f"{w.pick} becomes the {w.c} with {what}. With a tie, or without {w.B}, it is null.")
+    w.do("counts = {}", f"for x in {w.children()}:", f'    counts[x["{w.c}"]] = counts.get(x["{w.c}"], 0) + {f"""x["{w.qty}"]""" if by_sum else 1}',
+         "best = max(counts.values(), default=0)", "leaders = [k for k, v in counts.items() if v == best]",
+         f'await db.update("{w.A}", {w.a}["id"], {w.pick}=leaders[0] if len(leaders) == 1 else None)')
+
+
+def e_take(w: World) -> None:
+    """Like e_spread, but the answer says what was taken from where."""
+    if not w.once("set:children") or not w.once("answer"):
+        return
+    n = w.ask(f"{w.qty} int required min 1")
+    big = w.r.random() < 0.5
+    w.say(f"Take {n} out of the {w.qty} of its {w.B}, starting with the {'fullest' if big else 'oldest'}, and answer 409 if they don't have enough together. "
+          f"Return taken: one entry {{{w.b}, {w.qty}}} for each {w.b} something was taken from, with its id and how much.")
+    w.fail(f'sum(x["{w.qty}"] for x in {w.children()}) < {n}', 409, f"not enough {w.qty}")
+    order = f'sorted({w.B}, key=lambda x: (-x["{w.qty}"], x["id"]))' if big else w.B
+    w.do(f"left, taken = {n}, []", f"for x in {order}:", f'    part = min(left, x["{w.qty}"])', "    if part == 0:", "        continue",
+         f'    await db.update("{w.B}", x["id"], {w.qty}=x["{w.qty}"] - part)', f'    taken.append({{"{w.b}": x["id"], "{w.qty}": part}})', "    left -= part")
 
 
 def e_status(w: World) -> None:
@@ -451,6 +554,38 @@ def bg_day(w: World) -> None:
     w.fail(f'{w.b}["{w.bdate}"] is None or {w.b}["{w.bdate}"] <= today()', 409, "too late")
 
 
+def bg_prior(w: World) -> None:
+    s = w.r.choice(w.bst)
+    w.say(f"If it has a {w.prior} and that {w.b} is not {s} answer 409.", f"When {w.prior} is set, the {w.b} it names must be {s}, otherwise answer 409.")
+    w.do(f'if {w.b}["{w.prior}"] is not None:', f'    earlier = await db.get("{w.B}", {w.b}["{w.prior}"])')
+    w.fail(f'earlier["state"] != "{s}"', 409, f"{w.prior} is not {s}", "    ")
+
+
+def bg_off(w: World) -> None:
+    w.say(f"If it is {w.off} answer 409.", f"A {w.off} {w.b} answers 409.")
+    w.fail(f'{w.b}["{w.off}"]', 409, f"{w.b} is {w.off}")
+
+
+def be_off(w: World) -> None:
+    if not w.once("b:off"):
+        return
+    w.say(f"Set {w.off} to true.", f"The {w.b} is now {w.off}.")
+    w.do(f'await db.update("{w.B}", {w.b}["id"], {w.off}=True)')
+
+
+def be_mark(w: World) -> None:
+    if not w.once("b:mark"):
+        return
+    if w.r.random() < 0.5:
+        n, top = w.ask("score int required min 0"), w.r.choice([5, 10])
+        w.say(f"score may be {top} at most, more answers 400. Store it as {w.mark}.")
+        w.fail(f"{n} > {top}", 400, "score is too high")
+        w.do(f'await db.update("{w.B}", {w.b}["id"], {w.mark}={n})')
+    else:
+        w.say(f"Clear its {w.mark}.", f"{w.mark} becomes null again.")
+        w.do(f'await db.update("{w.B}", {w.b}["id"], {w.mark}=None)')
+
+
 def be_state(w: World) -> None:
     if not w.once("b:state"):
         return
@@ -517,8 +652,8 @@ def bq_place(w: World) -> None:
     w.do(f'group = await db.find("{w.B}", {w.a}={w.b}["{w.a}"], state="{s}")', f'return {{"ahead": len([x for x in group if x["id"] < {w.b}["id"]])}}')
 
 
-B_GUARDS = [bg_state, bg_state, bg_parent, bg_parent, bg_item, bg_day]
-B_EFFECTS = [be_state, be_next, be_next, be_count, be_item, be_store, be_all]
+B_GUARDS = [bg_state, bg_state, bg_parent, bg_parent, bg_item, bg_day, bg_prior, bg_prior, bg_off]
+B_EFFECTS = [be_off, be_mark, be_state, be_next, be_next, be_count, be_item, be_store, be_all]
 
 
 def child(w: World) -> None:
@@ -529,13 +664,17 @@ def child(w: World) -> None:
     if w.r.random() < 0.2:
         w.say(f"Return the {w.a} it belongs to.")
         w.do(f"return {b_parent(w)}")
+    elif w.r.random() < 0.25:
+        s = w.r.choice(w.bst)
+        w.say(f"Return {w.b} (its id) and {s} (how many {w.B} of its {w.a} are {s} now).")
+        w.do(f'group = await db.find("{w.B}", {w.a}={w.b}["{w.a}"], state="{s}")', f'return {{"{w.b}": {w.b}["id"], "{s}": len(group)}}')
     else:
         w.say(f"Return the {w.b}.", f"Answer with the {w.b}.")
         w.do(f"return {w.b}")
 
 
-GUARDS = [g_two, g_belongs, g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
-EFFECTS = [e_was, e_was, e_spread, e_when, e_status, e_status, e_flag, e_add, e_add, e_children, e_stock, e_stock, e_total, e_create, e_create, e_choose, e_oldest, e_reach,
+GUARDS = [g_linked_full, g_linked_full, g_sum_full, g_span, g_two, g_belongs, g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
+EFFECTS = [e_book, e_put, e_put, e_log, e_pick, e_pick, e_take, e_was, e_was, e_spread, e_when, e_status, e_status, e_flag, e_add, e_add, e_children, e_stock, e_stock, e_total, e_create, e_create, e_choose, e_oldest, e_reach,
            e_move, e_today, e_clear]
 
 
@@ -544,10 +683,12 @@ def action(w: World) -> None:
         g(w)
     for e in w.r.sample(EFFECTS, w.r.choice([1, 1, 2, 2, 3])):
         e(w)
-    if "in:first_day" in w.have and w.r.random() < 0.8 and w.once("set:num"):
+    if "ordered" in w.have and w.r.random() < 0.8 and w.once("set:num"):
         w.say(f"Set {w.num} to the number of days between the two dates times {w.cap}.")
         w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}=(last_day - first_day).days * {w.a}["{w.cap}"])')
-    if "made" in w.have and w.r.random() < 0.75:
+    if "answer" in w.have:
+        w.do('return {"taken": taken}')
+    elif "made" in w.have and w.r.random() < 0.75:
         w.say(f"Return the {w.b}.", f"Answer with the new or changed {w.b}.")
         w.do("return made")
     elif w.r.random() < 0.15 and "children" in w.have:
@@ -670,8 +811,40 @@ def qa_tally(w: World) -> None:
          f'return sorted(answer, key=lambda x: (-x["{s}"], x["{w.name}"]))')
 
 
-ONE = [q_most, q_percent, q_states, q_sum, q_average, q_list, q_join, q_join, q_biggest]
-ALL = [qa_tally, qa_tally, qa_over, qa_each, qa_each, qa_top, qa_late, qa_totals, qa_find]
+def q_marks(w: World) -> None:
+    none = w.r.choice(["0", "null"])
+    live = w.r.random() < 0.5
+    w.say(f"Return average (the average {w.mark} of its {w.B}{f' that are not {w.off}' if live else ''}, leaving out those without one, {none} when "
+          f"none has one) and {w.mark} (how many have one).")
+    cond = f'x["{w.mark}"] is not None' + (f' and not x["{w.off}"]' if live else "")
+    w.do(f'marks = [x["{w.mark}"] for x in {w.children()} if {cond}]',
+         f'return {{"average": sum(marks) / len(marks) if marks else {"0" if none == "0" else "None"}, "{w.mark}": len(marks)}}')
+
+
+def q_spans(w: World) -> None:
+    w.say(f"Return days (all days between {w.begin} and {w.end} of its {w.B}, added up) and {w.qty} (their total {w.qty}). {w.off.capitalize()} {w.B} don't count.",
+          f"Return days and {w.qty} over the {w.B} that aren't {w.off}: the total number of days from {w.begin} to {w.end}, and the total {w.qty}.")
+    w.do(f'live = [x for x in {w.children()} if not x["{w.off}"]]',
+         f'return {{"days": sum((x["{w.end}"] - x["{w.begin}"]).days for x in live), "{w.qty}": sum(x["{w.qty}"] for x in live)}}')
+
+
+def q_groups(w: World) -> None:
+    """One entry per linked row, zero included."""
+    w.say(f"For every {w.c}, in id order, return {w.c} (its id), {w.cname} and {w.B} (how many {w.B} of this {w.a} have it, 0 included).")
+    w.do("answer = []", f'for item in await db.find("{w.C}"):', f'    rows = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}=item["id"])',
+         f'    answer.append({{"{w.c}": item["id"], "{w.cname}": item["{w.cname}"], "{w.B}": len(rows)}})', "return answer")
+
+
+def qa_linked(w: World) -> None:
+    w.say(f"List the {w.C} whose {w.B} have less {w.qty} in total than the {w.c}'s {w.most}. Return {w.c} (its id), {w.qty} (that total) and "
+          f"missing (the difference), most missing first, then by id.")
+    w.do("answer = []", f'for item in await db.find("{w.C}"):', f'    total = sum(x["{w.qty}"] for x in await db.find("{w.B}", {w.c}=item["id"]))',
+         f'    if total < item["{w.most}"]:', f'        answer.append({{"{w.c}": item["id"], "{w.qty}": total, "missing": item["{w.most}"] - total}})',
+         f'return sorted(answer, key=lambda x: (-x["missing"], x["{w.c}"]))')
+
+
+ONE = [q_marks, q_marks, q_spans, q_spans, q_groups, q_most, q_percent, q_states, q_sum, q_average, q_list, q_join, q_join, q_biggest]
+ALL = [qa_linked, qa_linked, qa_tally, qa_tally, qa_over, qa_each, qa_each, qa_top, qa_late, qa_totals, qa_find]
 
 
 # --- shared calculations -------------------------------------------------------------
@@ -723,7 +896,15 @@ def h_clear(w: World) -> None:
     w.do(f'return not any(x["state"] == "{s}" and x["{w.bdate}"] == {d} for x in {w.children()})')
 
 
-HELPERS = [h_percent, h_clear, h_total, h_total, h_tier, h_free, h_days]
+def h_span(w: World) -> None:
+    a, b = w.ask("first_day date required"), w.ask("last_day date required")
+    w.say(f"Returns true when no {w.b} of the {w.a} overlaps {a} to {b}, false otherwise. {w.off.capitalize()} ones don't count, and one may begin on the "
+          f"day another ends.", f"Returns true if the {w.a} is free from {a} to {b}: none of its {w.B} that aren't {w.off} covers any of those days. "
+          f"Ending on the day the next begins is fine.")
+    w.do(f"return not {clash(w, a, b)}")
+
+
+HELPERS = [h_span, h_span, h_percent, h_clear, h_total, h_total, h_tier, h_free, h_days]
 
 
 # --- whole tasks ------------------------------------------------------------------------
@@ -742,24 +923,40 @@ def make(seed: int) -> Task:
     """One rule to practise, sometimes with a shared calculation it has to call."""
     r = random.Random(seed)
     w = World(r)
-    ops, brief, gold = [], [f"A system for {w.A}.", *_entity_lines(w)], {}
+    ops, brief, gold = [], [f"A system for {w.A}.", *_entity_lines(w.entities)], {}
     helper = _helper(w, ops, brief, gold) if r.random() < 0.3 else None
     if helper and r.random() < 0.1:
         op = helper
     else:
         op = _operation(w, ops, brief, gold, helper)
-    return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, op.fn, _cases(w, r, op))
+    entities = _varied(w, r, brief, gold)
+    return Task(BackendPlan(name=w.a, entities=entities, operations=ops), brief, gold, op.fn, _cases(w, r, op, entities))
 
 
 def make_project(seed: int) -> Task:
     """A whole brief with two to six operations, for practising plans."""
     r = random.Random(f"project {seed}")
     w = World(r)
-    ops, brief, gold = [], [r.choice(["A system for {}.", "Software that manages {}.", "{} and everything around them."]).format(w.A), *_entity_lines(w)], {}
+    ops, brief, gold = [], [r.choice(["A system for {}.", "Software that manages {}.", "{} and everything around them.", "The back office of a small company.",
+                                       "A tracker.", "An internal tool for the team.", "A booking desk.", "A members' club."]).format(w.A), *_entity_lines(w.entities)], {}
     helper = _helper(w, ops, brief, gold) if r.random() < 0.6 else None
     for _ in range(r.choice([2, 3, 4, 5])):
         _operation(w, ops, brief, gold, helper)
-    return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, ops[-1].fn, [])
+    return Task(BackendPlan(name=w.a, entities=_varied(w, r, brief, gold), operations=ops), brief, gold, ops[-1].fn, [])
+
+
+def _varied(w: World, r: random.Random, brief: list[str], gold: dict[str, str]) -> list[Entity]:
+    """No two projects have the same columns: most of those no rule mentions are dropped, and tables and columns change places.
+    Otherwise a model learns where a limit usually is instead of reading the table."""
+    used = " ".join([*gold.values(), *brief[4:]])
+    out = []
+    for e in w.entities:
+        keep = [f for f in e.fields if " required" in f or re.search(rf"\b{f.split()[0]}\b", used) or r.random() < 0.25]
+        r.shuffle(keep)
+        out.append(Entity(name=e.name, fields=keep))
+    r.shuffle(out)
+    brief[1:4] = _entity_lines(out)
+    return out
 
 
 def _fresh(w: World) -> None:
@@ -812,8 +1009,8 @@ def _operation(w: World, ops: list[Operation], brief: list[str], gold: dict[str,
     return ops[-1]
 
 
-def _entity_lines(w: World) -> list[str]:
-    return [f"{e.name.replace('_', ' ').capitalize()}: " + "; ".join(_english(f) for f in e.fields) + "." for e in w.entities]
+def _entity_lines(entities: list[Entity]) -> list[str]:
+    return [f"{e.name.replace('_', ' ').capitalize()}: " + "; ".join(_english(f) for f in e.fields) + "." for e in entities]
 
 
 def _op(w: World, name: str, kind: str, on: str, brief: list[str], gold: dict[str, str], uses: list[str], entity: str = "") -> Operation:
@@ -826,24 +1023,31 @@ def _op(w: World, name: str, kind: str, on: str, brief: list[str], gold: dict[st
     return op
 
 
-def _cases(w: World, r: random.Random, op: Operation, n: int = 16) -> list[Example]:
+def _cases(w: World, r: random.Random, op: Operation, entities: list[Entity], n: int = 16) -> list[Example]:
     """Random situations, with small numbers so that limits are often met exactly."""
     today = datetime.date.today()
 
     def day() -> str:
         return (today + datetime.timedelta(days=r.choice([-40, -3, -1, 0, 1, 5]))).isoformat()
 
-    out = []
+    out, columns = [], {e.name: {f.name for f in e.parsed()} for e in entities}
     for _ in range(n):
         def parent() -> dict:
             return {w.name: r.choice(["Alma", "alder", "Birch", "cedar mal"]), w.num: r.choice([0, 1, 2, 5, 9]), w.cap: r.choice([0, 1, 2, 3, 10]),
                     w.flag: r.random() < 0.5, "status": r.choice(w.st), w.date: r.choice([None, day(), day()])}
 
+        def fit(name: str, values: dict) -> dict:
+            return {k: v for k, v in values.items() if k in columns[name]}
+
         def kid() -> dict:
-            return {w.a: 1, w.c: r.choice([1, 2]), w.qty: r.choice([0, 1, 2, 4]), "state": r.choice(w.bst), w.bdate: day()}
+            begin = today + datetime.timedelta(days=r.choice([-3, -1, 0, 1, 5]))
+            return {w.a: 1, w.c: r.choice([1, 2]), w.qty: r.choice([0, 1, 2, 4]), "state": r.choice(w.bst), w.bdate: day(),
+                    w.begin: begin.isoformat(), w.end: (begin + datetime.timedelta(days=r.choice([1, 2, 4]))).isoformat(),
+                    w.off: r.random() < 0.3, w.mark: r.choice([None, 0, 2, 3, 5]), w.prior: r.choice([None, 1, 1])}
 
         kids = r.choice([0, 1, 2, 3])
-        related = [Related(entity=w.c, values={w.cname: x, w.price: r.choice([1, 3, 10, 30]), w.stock: r.choice([0, 1, 2, 5, 9]), w.cflag: r.random() < 0.75})
+        related = [Related(entity=w.c, values={w.cname: x, w.price: r.choice([1, 3, 10, 30]), w.stock: r.choice([0, 1, 2, 5, 9]), w.cflag: r.random() < 0.75,
+                                                        w.most: r.choice([0, 1, 2, 5])})
                    for x in ("first", "second")]
         related += [Related(entity=w.a, values=parent()) for _ in range(r.choice([0, 1, 2]) + (op.entity == w.b))]
         related += [Related(entity=w.b, values=kid()) for _ in range(kids)]
@@ -862,5 +1066,6 @@ def _cases(w: World, r: random.Random, op: Operation, n: int = 16) -> list[Examp
             else:
                 values[p.name] = max(p.min or 0, r.choice([1, 1, 2, 3, 5, 12]))
         # a query over the whole table still needs a first row for the links to point at
-        out.append(Example(row=kid() if op.entity == w.b else parent(), related=related, input=values, status=200))
+        related = [Related(entity=x.entity, values=fit(x.entity, x.values)) for x in related]
+        out.append(Example(row=fit(op.entity, kid() if op.entity == w.b else parent()), related=related, input=values, status=200))
     return out

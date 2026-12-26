@@ -62,7 +62,7 @@ def parse_plan(text: str, brief: list[str]) -> dict:
     ops: list[dict] = []
     fields: list[str] | None = None
     for raw in text.splitlines():
-        line = raw.strip().strip("`").strip()
+        line = re.sub(r"\b(default|min|max)=", r"\1 ", raw.strip().strip("`").strip())
         word = line.split(" ")
         if word[0] == "thing" and len(word) == 2:
             things.append({"name": word[1], "fields": []})
@@ -74,8 +74,11 @@ def parse_plan(text: str, brief: list[str]) -> dict:
             fields = ops[-1]["inputs"]
         elif re.fullmatch(FIELD_PATTERN, line) and fields is not None:
             fields.append(line)
+        elif word[0] == "thing":
+            fields = []  # a title, not a table: names have one word
         elif line and (raw.startswith("  ") or word[0] in ("thing", "do", "ask", "calc")):
             raise ValueError(f"can't read this line of the plan: {line[:120]}")
+    things = [t for t in things if t["fields"]]
     if not things:
         raise ValueError("the plan has no things")
     return {"name": brief[0][:60].strip(" .") or "backend", "entities": things, "operations": ops}

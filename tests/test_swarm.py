@@ -11,7 +11,7 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.engine import Swarm, SwarmConfig
-from slm.swarm.manager import make_plan, missed_routes, parse_cases, plan_text, repair, sound, split_brief
+from slm.swarm.manager import make_plan, missed_routes, parse_cases, parse_plan, plan_text, repair, sound, split_brief
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -307,3 +307,10 @@ def test_a_refused_request_is_an_error_not_a_score():
     m = Model("m", "http://x", cache=None, transport=httpx.MockTransport(lambda r: httpx.Response(400, text="too long")))
     with pytest.raises(ModelUnavailable, match="too long"):
         run(m.ask("s", "u"))
+
+
+def test_plan_slips_with_one_meaning_are_read():
+    text = "thing support desk\nthing agent\n  name text required\n  seats int default 1 required min=0\ndo agent call one 3"
+    plan = parse_plan(text, ["A support desk."])
+    assert [t["name"] for t in plan["entities"]] == ["agent"]
+    assert plan["entities"][0]["fields"][1] == "seats int default 1 required min 0"
