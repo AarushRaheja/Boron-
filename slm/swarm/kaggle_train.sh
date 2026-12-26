@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Trains a worker and a manager LoRA side by side on two T4s, then scores them. Needs kaggle.sh first, and the base model on :8000.
+# Trains a worker and a manager LoRA side by side on two T4s, then scores them. Needs kaggle.sh first.
 #   nohup bash slm/swarm/kaggle_train.sh Qwen/Qwen2.5-Coder-1.5B-Instruct /kaggle/working/loras > /tmp/train.log 2>&1 &
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -9,6 +9,7 @@ base=$1 out=$2 train="/tmp/vllm/bin/python -m slm.swarm train $1"
 mkdir -p "$out"
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 
+curl -sf localhost:8000/health >/dev/null || /tmp/serve 0 8000 "$base" || exit 1
 python -m slm.swarm train-data --rules 6000 --check 700 --model "$base" --url http://localhost:8000 --out "$out/write.jsonl"
 say "worker data ready"
 pkill -f "vllm serve"; sleep 15
