@@ -6,7 +6,6 @@ import secrets
 
 import asyncpg
 from fastapi import APIRouter, Request
-
 from src.errors import Fail
 
 router = APIRouter(prefix="/auth", tags=["auth"])

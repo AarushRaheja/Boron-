@@ -6,7 +6,7 @@ import ast
 import re
 
 from slm.swarm.board import Board, links, rule_text, shared_context, unit_context
-from slm.swarm.spec import Operation, plural
+from slm.swarm.spec import BackendPlan, Operation, plural
 
 SYSTEM = """You write one async Python function for a backend. Follow the rule exactly and write nothing else.
 
@@ -190,3 +190,28 @@ def extract(op: Operation, reply: str) -> str:
         if isinstance(node, ast.Name) and node.id in ("eval", "exec", "open", "__import__", "compile"):
             raise BadCode(f"{node.id} is not allowed")
     return "\n\n".join(ast.unparse(n) for n in keep).strip()
+
+
+def whole_prompt(plan: BackendPlan, brief: list[str]) -> str:
+    """Every operation of the project in one call."""
+    parts = [shared_context("contract", plan).rstrip(), "Write every function below, one after the other, in one code block."]
+    for op in plan.operations:
+        args = [f"{p.describe()}." for p in op.params()]
+        if op.on == "one":
+            args.append(f"{op.entity} is the row, already found.")
+            args += [f'Its {t} are await db.find("{t}", {c}={op.entity}["id"]).' for t, c in links(plan, op.entity)]
+        parts.append(f"Rule: {rule_text(op, brief)}\n{' '.join(args)}\n{op.signature()}:")
+    return "\n\n".join(parts)
+
+
+def extract_all(plan: BackendPlan, reply: str) -> dict[str, str]:
+    """Each operation's own source out of a reply that holds them all. Unusable ones are left out."""
+    every, out = {o.fn for o in plan.operations}, {}
+    for op in plan.operations:
+        try:
+            tree = ast.parse(extract(op, reply))
+        except BadCode:
+            continue
+        names = {getattr(n, "name", "") for n in tree.body} & every - {op.fn}
+        out[op.fn] = "\n\n".join(ast.unparse(n) for n in tree.body if getattr(n, "name", "") not in names)
+    return out

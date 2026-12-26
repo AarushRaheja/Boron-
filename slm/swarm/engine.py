@@ -2,6 +2,7 @@
 
 For every operation:
   1. one worker answers greedily; if its code passes every check, that is the end of it
+     (with `together`, a single call drafts all operations first, which shares the context between them)
   2. otherwise more workers try independently, up to `width` in total, and the best result is kept
   3. if none passes, `repairs` rounds show a worker the best code and the facts from running it
   4. if that fails too and there is a bigger model, it gets one fresh try and one repair
@@ -20,13 +21,14 @@ from slm.swarm.model import Ledger, Model, Reply
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
-from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, retry_prompt, task_prompt
+from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, extract_all, retry_prompt, task_prompt, whole_prompt
 
 
 @dataclass(frozen=True)
 class SwarmConfig:
     width: int = 4  # most independent tries per operation, the first one included
     level: str = "board"  # how much workers share, see board.py
+    together: bool = False  # one call drafts everything, workers then take only what failed
     adaptive: bool = True  # add workers only when the first try fails; False always runs all `width`
     repairs: int = 1  # rounds that show the failing code and what running it did
     temperature: float = 0.7
@@ -98,7 +100,13 @@ class Swarm:
     async def build(self, plan: BackendPlan, brief: list[str], examples: dict[str, list[Example]]) -> SwarmResult:
         self.board = Board(plan)
         self.brief, self.examples = brief, {k: list(v) for k, v in examples.items()}
-        self.clock: dict[str, int] = {}  # tokens generated before each operation was finished, waiting included
+        self.drafts, head = {}, 0
+        if self.cfg.together:
+            r = await self.worker.ask(SYSTEM, whole_prompt(plan, brief), seed=self.cfg.seed, max_tokens=self.cfg.max_tokens * len(plan.operations))
+            self.ledger.add("together", "", self.worker.name, r)
+            self.drafts, head = extract_all(plan, r.text), r.tok_out
+        # tokens generated before each operation was finished, waiting included
+        self.clock = {o.fn: head for o in plan.operations}
         units = await asyncio.gather(*[self._unit(op) for op in plan.operations])
         return SwarmResult(plan, dict(self.board.code), {u.fn: u for u in units}, self.ledger,
                            max(self.clock.values(), default=0), list(self.board.lessons))
@@ -108,7 +116,7 @@ class Swarm:
     async def _unit(self, op: Operation) -> UnitResult:
         for u in op.uses:
             await self.board.done[u].wait()
-        self.clock[op.fn] = max((self.clock[u] for u in op.uses), default=0)
+        self.clock[op.fn] = max([self.clock[op.fn]] + [self.clock[u] for u in op.uses])
         tried: list[Candidate] = []
         code, ok = None, False
         try:
@@ -121,7 +129,10 @@ class Swarm:
     async def _search(self, op: Operation, tried: list[Candidate]) -> Candidate:
         cfg = self.cfg
         first = 1 if cfg.adaptive else cfg.width
-        await self._round(op, tried, self.worker, [("draft", i) for i in range(first)])
+        if op.fn in self.drafts:
+            tried.append(await self._run(op, self.drafts[op.fn], "together"))
+        if not self._passing(tried):
+            await self._round(op, tried, self.worker, [("draft", i) for i in range(first)])
         if not self._passing(tried) and cfg.width > first:
             await self._round(op, tried, self.worker, [("fan-out", i) for i in range(first, cfg.width)])
         for n in range(cfg.repairs):
@@ -171,6 +182,9 @@ class Swarm:
         except BadCode as e:
             why = "the answer was cut off, write a shorter function" if r.truncated else str(e)
             return Candidate(None, Report(broken=why), stage)
+        return await self._run(op, code, stage)
+
+    async def _run(self, op: Operation, code: str, stage: str) -> Candidate:
         cases = [(op, ex) for ex in self.examples.get(op.fn, [])]
         files = project_files(self.board.plan, {**self.board.code, op.fn: code})
         rep = await check(self.box, files, self.board.plan, cases)

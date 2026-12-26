@@ -2,7 +2,6 @@
 
 from slm.swarm.bench.core import Brief, E, Miss, Op, T, eq
 
-
 # --- shop --------------------------------------------------------------------
 
 async def t_order_total(t: T):

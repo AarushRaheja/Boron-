@@ -10,9 +10,8 @@ import random
 import time
 from pathlib import Path
 
-from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
-
 from slm.swarm.worker import SHORT_SYSTEM
+from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
 
 
 def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, lr: float = 2e-4, batch: int = 16, micro: int = 4,

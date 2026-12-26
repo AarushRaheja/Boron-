@@ -8,7 +8,6 @@ import datetime
 from contextlib import asynccontextmanager
 
 import asyncpg
-
 from src.errors import Fail
 from src.schema import TABLES
 

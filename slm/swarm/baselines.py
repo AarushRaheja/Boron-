@@ -6,18 +6,16 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import re
 
-from slm.swarm.board import links, rule_text, shared_context
 from slm.swarm.checks import Report, check
 from slm.swarm.engine import Candidate, SwarmConfig
 from slm.swarm.model import Ledger, Model
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example
-from slm.swarm.worker import SYSTEM, BadCode, extract, retry_prompt
+from slm.swarm.worker import SYSTEM, extract_all, retry_prompt, whole_prompt
 
 Cases = dict[str, list[Example]]
 
@@ -35,25 +33,13 @@ Only fastapi, pydantic, asyncpg and the standard library are installed."""
 async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, brief: list[str], examples: Cases,
                ledger: Ledger) -> dict[str, str]:
     """Best of `width` whole answers, then repairs. Operations are kept one by one, so it gets partial credit too."""
-    parts = [shared_context("contract", plan).rstrip(), "Write every function below, one after the other, in one code block."]
-    for op in plan.operations:
-        args = [f"{p.describe()}." for p in op.params()]
-        if op.on == "one":
-            args += [f'{op.entity} is the row, already found.']
-            args += [f'Its {t} are await db.find("{t}", {c}={op.entity}["id"]).' for t, c in links(plan, op.entity)]
-        parts.append(f"Rule: {rule_text(op, brief)}\n{' '.join(args)}\n{op.signature()}:")
-    base = "\n\n".join(parts)
+    base = whole_prompt(plan, brief)
     cases = [(op, ex) for op in plan.operations for ex in examples.get(op.fn, [])]
 
     async def attempt(prompt: str, seed: int, temp: float) -> tuple[Candidate, dict[str, str]]:
         r = await model.ask(SYSTEM, prompt, seed=seed, temperature=temp, max_tokens=cfg.max_tokens * len(plan.operations))
         ledger.add("mono", "", model.name, r)
-        code = {}
-        for op in plan.operations:
-            try:
-                code[op.fn] = _only(extract(op, r.text), op.fn, {o.fn for o in plan.operations})
-            except BadCode:
-                pass
+        code = extract_all(plan, r.text)
         rep = await check(box, project_files(plan, code), plan, cases) if code else Report(broken="no usable function")
         return Candidate("\n\n".join(code.values()) or None, rep, "mono"), code
 
@@ -66,12 +52,6 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
             break
         tried.append(await attempt(retry_prompt(base, best[0].code, best[0].report.facts()), cfg.seed + 100 + n, cfg.temperature))
     return max(tried, key=lambda t: t[0].score())[1]
-
-
-def _only(src: str, fn: str, every: set[str]) -> str:
-    """One operation's own source out of a file that holds them all."""
-    keep = [n for n in ast.parse(src).body if getattr(n, "name", fn) == fn or getattr(n, "name", "") not in every]
-    return "\n\n".join(ast.unparse(n) for n in keep)
 
 
 async def raw(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, brief: list[str], examples: Cases,

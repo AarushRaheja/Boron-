@@ -13,8 +13,8 @@ from typing import Any
 import asyncpg
 import httpx
 
-from slm.swarm.scaffold import q
 from slm.swarm.sandbox import App, AppBroken, Sandbox
+from slm.swarm.scaffold import q
 from slm.swarm.spec import BackendPlan, Example, Field, Operation
 
 

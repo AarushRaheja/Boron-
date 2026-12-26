@@ -2,7 +2,6 @@
 
 from slm.swarm.bench.core import Brief, E, Op, T, eq
 
-
 # --- library ---------------------------------------------------------------------
 
 async def t_borrow(t: T):

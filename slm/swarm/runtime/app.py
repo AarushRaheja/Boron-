@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 import asyncpg
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
-
 from src import auth, crud, validate
 from src.db import connect, user_db
 from src.errors import Fail

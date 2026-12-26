@@ -121,6 +121,20 @@ def test_repair_sees_the_facts(needs_sandbox):
     assert "expected value = 30, got 7" in seen[0]
 
 
+def test_drafting_together_sends_workers_only_to_what_failed(needs_sandbox):
+    def answer(system, user, seed):
+        if "Write every function below" in user:
+            return "```python\n" + "\n\n".join({**SHOP.gold(), "order_pay": "async def order_pay(db, order):\n    return 1"}.values()) + "\n```"
+        return f"```python\n{SHOP.gold()[asked_for(user)]}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, together=True)
+            assert res.ok and [c.role for c in res.ledger.calls] == ["together", "draft"]
+            assert {f: u.stage for f, u in res.units.items()}["order_pay"] == "draft" and res.critical_tokens == 20
+    run(go())
+
+
 def test_a_failed_helper_does_not_hang_the_rest(needs_sandbox):
     async def go():
         async with Sandbox() as box:

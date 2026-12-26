@@ -27,6 +27,7 @@ GRIDS = {
     # how many workers, and how much they share; nothing here depends on a model planning well
     "communication": [f"swarm width={w} level={lv} repairs=1 seed={s}" for s in _S for w in (1, 2, 4, 8)
                       for lv in ("none", "contract", "board", "chat")],
+    "together": [f"swarm width={w} level=board repairs=1 together=true seed={s}" for s in _S for w in (1, 4)],
     # the same number of extra calls spent on fresh tries or on showing the failing code
     "retry": [f"swarm width={w} level=board repairs={r} seed={s}" for s in _S for w, r in ((1, 0), (2, 0), (1, 1), (4, 0), (2, 2), (1, 3))],
     "alone": [f"{a} width={w} repairs=1 seed={s}" for s in _S for a in ("mono", "raw") for w in (1, 4)],

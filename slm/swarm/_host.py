@@ -51,12 +51,12 @@ def serve(job):
     if os.path.isdir(os.path.join(tree, "src/operations")):
         import importlib
 
+        from src import validate
         from src.app import clean
         from src.auth import current_user
         from src.db import user_db
         from src.errors import Fail
         from src.schema import TABLES
-        from src import validate
 
         @app.post("/__helper__/{name}")
         async def helper(name: str, request: fastapi.Request, user=fastapi.Depends(current_user)):

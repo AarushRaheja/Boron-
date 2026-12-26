@@ -13,7 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field as PField, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import Field as PField
 
 SLUG = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 TYPES = ("text", "int", "number", "bool", "date", "enum", "ref")

@@ -2,7 +2,6 @@
 
 import asyncpg
 from fastapi import APIRouter, Depends, Request
-
 from src import validate
 from src.auth import current_user
 from src.db import user_db
