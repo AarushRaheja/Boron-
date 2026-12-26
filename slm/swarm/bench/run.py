@@ -16,6 +16,7 @@ from slm.swarm.baselines import mono, raw
 from slm.swarm.bench.core import HOUSE_RULES, Brief, grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
+from slm.swarm.bench.valid import VALID
 from slm.swarm.checks import check
 from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import PlanFailed, make_plan, write_examples
@@ -162,7 +163,7 @@ def failures(row: dict, code: int = 900) -> list[str]:
     """What went wrong in one project, for reading."""
     out = [f"== {row['brief']} {row['broken'] or ''} {row.get('plan_failed', '')} {[k for k, v in row['base'].items() if v]}"]
     if "plan" in row:
-        brief = next(b for b in DEV + HELDOUT if b.id == row["brief"])
+        brief = next(b for b in DEV + VALID + HELDOUT if b.id == row["brief"])
         out += [f"   plan: {x}" for x in plan_differences(brief.plan(), BackendPlan.model_validate(row["plan"]))]
     for fn, bad in row["units"].items():
         if bad:

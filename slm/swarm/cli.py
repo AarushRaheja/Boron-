@@ -59,17 +59,18 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
           grid: list[str] = typer.Option([], help="A named set of arms: communication, retry, alone, end-to-end."),
           knobs: str = typer.Option("", help="Added to every arm, such as 'trained=true'."),
           worker: str = "worker", url: str = URL, manager: str = "", manager_url: str = "", bigger: str = "",
-          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, heldout, or names separated by commas."),
+          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, valid, heldout, or names separated by commas."),
           out: Path = Path("out/swarm/results.jsonl"), projects: int = 4, parallel: int = 8,
           cache: Path = Path("out/swarm/cache")) -> None:
     """Score arms with the hidden tests."""
     from slm.swarm.bench.dev import DEV
     from slm.swarm.bench.heldout import HELDOUT
     from slm.swarm.bench.run import GRIDS, run
+    from slm.swarm.bench.valid import VALID
     from slm.swarm.model import Model
 
     names = briefs.split(",")
-    chosen = {"dev": DEV, "heldout": HELDOUT}.get(briefs) or [b for b in DEV + HELDOUT if b.id in names]
+    chosen = {"dev": DEV, "valid": VALID, "heldout": HELDOUT}.get(briefs) or [b for b in DEV + VALID + HELDOUT if b.id in names]
 
     async def go() -> None:
         def model(name: str, at: str) -> Model:

@@ -10,6 +10,7 @@ import pytest
 from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
+from slm.swarm.bench.valid import VALID
 from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import (
     make_plan,
@@ -69,7 +70,7 @@ def needs_sandbox():
 # --- the benchmark has to be fair before any score means anything ------------------
 
 
-@pytest.mark.parametrize("brief", DEV + HELDOUT, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
 def test_reference_code_passes_and_empty_code_fails(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
@@ -244,7 +245,7 @@ def test_a_schema_with_only_a_comment_is_the_apps_fault_not_a_crash(needs_sandbo
 
 
 def test_a_plan_survives_its_text_format():
-    for b in DEV + HELDOUT:
+    for b in DEV + VALID + HELDOUT:
         got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger()))
         assert got.entities == b.plan().entities, b.id
         assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
@@ -287,7 +288,7 @@ def test_cases_are_read_from_plain_lines():
 
 
 def test_reference_plans_cover_their_briefs():
-    for b in DEV + HELDOUT:
+    for b in DEV + VALID + HELDOUT:
         assert missed_routes(b.plan(), b.lines()) == [], b.id
 
 
