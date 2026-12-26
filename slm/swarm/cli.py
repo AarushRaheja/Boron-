@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import typer
@@ -82,7 +83,8 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
 
 @app.command()
 def report(files: list[Path], why: bool = typer.Option(False, help="Also show every failed operation, its code, and where a plan differs."),
-           arm: str = typer.Option("", help="Only arms containing this text."), code: int = typer.Option(900, help="Characters of code to show.")) -> None:
+           arm: str = typer.Option("", help="Only arms containing this text."), code: int = typer.Option(900, help="Characters of code to show."),
+           mean: bool = typer.Option(False, help="Put the seeds of an arm on one line.")) -> None:
     """One line per model and arm."""
     from slm.swarm.bench.run import failures, line
 
@@ -92,7 +94,8 @@ def report(files: list[Path], why: bool = typer.Option(False, help="Also show ev
             r = json.loads(x)
             if arm not in r["arm"]:
                 continue
-            groups.setdefault((r["worker"], r["arm"]), []).append(r)
+            name = re.sub(r" seed=\d+", "", r["arm"]) if mean else r["arm"]
+            groups.setdefault((r["worker"], name), []).append(r)
     for (model, name), rows in groups.items():
         typer.echo(line(name, model, rows))
         if why:
