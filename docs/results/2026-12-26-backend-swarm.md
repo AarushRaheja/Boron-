@@ -47,7 +47,8 @@ How far to trust this:
 - **One worker per rule is worse and dearer.** It reads 2.4 times the tokens and loses 10 endpoints. A rule is easier to get right
   next to the others. It has the shortest chain, so it is only the choice when nothing but speed counts.
 - **Talking:** on the tuning briefs, workers that see only their own table (`none`) get 14 and 16 of 29. Tables, signatures and passed code
-  (`board`) get 22 and 21. Free chat and reviews (`chat`) did not beat `board` in the earlier grids. The papers say the same: see the research report.
+  (`board`) get 22 and 21. Free chat and reviews (`chat`) added 1 to 3 of 87 endpoints in an
+  earlier grid with trained workers, for 60% more input tokens. The papers say the same: see the research report.
 - **Voting and judging:** when several workers' code disagreed on made-up situations, a vote or a judge picked. It cost up to 4 times the
   tokens for 14 to 19 of 25, no better than without. The same model repeats the same misreading.
 
