@@ -1,7 +1,7 @@
 """Talks to any OpenAI-compatible server (llama.cpp, vLLM, Ollama, OpenRouter) and accounts for every token.
 
 Workers answer in a plain code block, not JSON: small models write better code that way and escaping costs tokens.
-Replies are cached on disk by the full request, seed included. A cached reply keeps the tokens and seconds it first
+Replies are cached on disk by the full request, seed included, and by what the server says is behind the model's name. A cached reply keeps the tokens and seconds it first
 cost, so arms that share calls stay comparable and an interrupted sweep resumes for free.
 """
 
@@ -67,6 +67,7 @@ class Model:
         self.base_url = (base_url or os.environ.get("SLM_SWARM_URL", "http://127.0.0.1:8080")).rstrip("/")
         self.cache = cache
         self._gate = asyncio.Semaphore(parallel)
+        self._behind: asyncio.Task | None = None
         key = api_key or os.environ.get("SLM_SWARM_KEY")
         self._http = httpx.AsyncClient(timeout=timeout_s, transport=transport,
                                        headers={"Authorization": f"Bearer {key}"} if key else {})
@@ -82,8 +83,11 @@ class Model:
             body["top_p"] = 0.95
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
-        key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32]
-        path = self.cache / key[:2] / f"{key}.json" if self.cache else None
+        path = None
+        if self.cache:
+            self._behind = self._behind or asyncio.ensure_future(self._weights())
+            key = hashlib.sha256((json.dumps(body, sort_keys=True) + await self._behind).encode()).hexdigest()[:32]
+            path = self.cache / key[:2] / f"{key}.json"
         if path and path.exists():
             return Reply(**json.loads(path.read_text()))
         async with self._gate:
@@ -94,6 +98,16 @@ class Model:
             tmp.write_text(json.dumps(asdict(reply)))
             tmp.replace(path)
         return reply
+
+    async def _weights(self) -> str:
+        """Where the server loaded this model from. Two adapters served as `worker` are different models: without this, one
+        adapter was once scored on another's cached answers. Empty when the server doesn't say."""
+        try:
+            models = (await self._http.get(f"{self.base_url}/v1/models")).json()["data"]
+            root = next(str(m.get("root") or "") for m in models if m["id"] == self.name)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+            return ""
+        return "" if root == self.name else root
 
     async def _send(self, body: dict) -> Reply:
         last = ""

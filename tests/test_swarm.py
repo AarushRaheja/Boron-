@@ -320,3 +320,17 @@ def test_an_operation_gets_the_line_that_names_its_route():
     plan, brief = SHOP.plan(), SHOP.lines()
     off = plan.model_copy(update={"operations": [o.model_copy(update={"lines": [1]}) for o in plan.operations]})
     assert [o.lines for o in tidy(off, brief).operations] == [o.lines for o in plan.operations]
+
+
+def test_two_adapters_with_one_name_do_not_share_cached_answers(tmp_path):
+    def served(root):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "base", "root": "base"}, {"id": "worker", "root": root}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": root}, "finish_reason": "stop"}], "usage": {}})
+        return Model("worker", "http://x", cache=tmp_path, transport=httpx.MockTransport(handler))
+
+    async def go():
+        for root in ("/loras/a", "/loras/b", "/loras/a"):
+            assert (await served(root).ask("s", "u")).text == root
+    run(go())
