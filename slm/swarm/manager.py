@@ -175,7 +175,8 @@ def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
     helpers = {o.name for o in plan.operations if o.kind == "helper"}
     ops = []
     for o in plan.operations:
-        lines = [i for i in o.lines if 1 <= i <= len(brief)] or [1]
+        own = rf"Shared calculation {o.name}\b" if o.kind == "helper" else rf"{o.method} {re.escape(o.path())}(?![\w/])"
+        lines = [i for i, x in enumerate(brief, 1) if re.search(own, x)][:1] or [i for i in o.lines if 1 <= i <= len(brief)] or [1]
         text = " ".join(brief[i - 1] for i in lines)
         uses = [h for h in helpers if h != o.fn and re.search(rf"\b{h}\b", text)] or o.uses
         ops.append(o.model_copy(update={"lines": lines, "uses": sorted(uses)[:4]}))

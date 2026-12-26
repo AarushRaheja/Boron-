@@ -942,17 +942,21 @@ def make_project(seed: int) -> Task:
     helper = _helper(w, ops, brief, gold) if r.random() < 0.6 else None
     for _ in range(r.choice([2, 3, 4, 5])):
         _operation(w, ops, brief, gold, helper)
-    return Task(BackendPlan(name=w.a, entities=_varied(w, r, brief, gold), operations=ops), brief, gold, ops[-1].fn, [])
+    return Task(BackendPlan(name=w.a, entities=_varied(w, r, brief, gold, marks=True), operations=ops), brief, gold, ops[-1].fn, [])
 
 
-def _varied(w: World, r: random.Random, brief: list[str], gold: dict[str, str]) -> list[Entity]:
+def _varied(w: World, r: random.Random, brief: list[str], gold: dict[str, str], marks: bool = False) -> list[Entity]:
     """No two projects have the same columns: most of those no rule mentions are dropped, and tables and columns change places.
-    Otherwise a model learns where a limit usually is instead of reading the table."""
+    Otherwise a model learns where a limit usually is instead of reading the table. `marks` also makes some columns readonly, unique or required, which only a plan has to get right."""
     used = " ".join([*gold.values(), *brief[4:]])
     out = []
     for e in w.entities:
         keep = [f for f in e.fields if " required" in f or re.search(rf"\b{f.split()[0]}\b", used) or r.random() < 0.25]
         r.shuffle(keep)
+        if marks:
+            keep = [f + (" readonly" if r.random() < 0.35 else "") if " required" not in f else
+                    f + (" unique" if " text" in f and r.random() < 0.25 else "") for f in keep]
+            keep = [f"{f} required" if f.endswith(" date") and r.random() < 0.3 else f for f in keep]
         out.append(Entity(name=e.name, fields=keep))
     r.shuffle(out)
     brief[1:4] = _entity_lines(out)

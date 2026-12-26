@@ -11,7 +11,7 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.engine import Swarm, SwarmConfig
-from slm.swarm.manager import make_plan, missed_routes, parse_cases, parse_plan, plan_text, repair, sound, split_brief
+from slm.swarm.manager import make_plan, missed_routes, parse_cases, parse_plan, plan_text, repair, sound, split_brief, tidy
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -314,3 +314,9 @@ def test_plan_slips_with_one_meaning_are_read():
     plan = parse_plan(text, ["A support desk."])
     assert [t["name"] for t in plan["entities"]] == ["agent"]
     assert plan["entities"][0]["fields"][1] == "seats int default 1 required min 0"
+
+
+def test_an_operation_gets_the_line_that_names_its_route():
+    plan, brief = SHOP.plan(), SHOP.lines()
+    off = plan.model_copy(update={"operations": [o.model_copy(update={"lines": [1]}) for o in plan.operations]})
+    assert [o.lines for o in tidy(off, brief).operations] == [o.lines for o in plan.operations]
