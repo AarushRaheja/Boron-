@@ -20,7 +20,7 @@ from slm.swarm.model import Ledger, Model, Reply
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
-from slm.swarm.worker import SYSTEM, BadCode, extract, retry_prompt, task_prompt
+from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, retry_prompt, task_prompt
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,7 @@ class SwarmConfig:
     repairs: int = 1  # rounds that show the failing code and what running it did
     temperature: float = 0.7
     max_tokens: int = 700
+    trained: bool = False  # the workers were trained for this, so they get the short instructions
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
 
@@ -158,7 +159,8 @@ class Swarm:
             await self._drop_disputed(op, tried)
 
     async def _ask(self, model: Model, role: str, op: Operation, prompt: str, seed: int, temp: float, *,
-                   system: str = SYSTEM, max_tokens: int | None = None) -> Reply:
+                   system: str = "", max_tokens: int | None = None) -> Reply:
+        system = system or (SHORT_SYSTEM if self.cfg.trained and model is self.worker else SYSTEM)
         r = await model.ask(system, prompt, seed=seed, temperature=temp, max_tokens=max_tokens or self.cfg.max_tokens)
         self.ledger.add(role, op.fn, model.name, r)
         return r

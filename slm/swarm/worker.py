@@ -51,6 +51,10 @@ async def dock_income(db):
     return answer
 ```"""
 
+# A trained worker already knows all of that, so it is only told which job it has. Saves about 500 tokens on every call.
+SHORT_SYSTEM = ("You write one async Python function for a backend, with db.get, db.find, db.insert, db.update, db.delete, "
+                "Fail and today(). Follow the rule exactly.")
+
 ALLOWED_IMPORTS = {"datetime", "math", "json", "re", "collections", "itertools", "functools", "operator", "statistics",
                    "decimal", "fractions", "typing", "string"}
 

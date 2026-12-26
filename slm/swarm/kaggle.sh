@@ -16,7 +16,7 @@ cat > /tmp/serve <<'S'
 #!/usr/bin/env bash
 gpu=$1 port=$2 model=$3; shift 3
 CUDA_VISIBLE_DEVICES=$gpu nohup /tmp/vllm/bin/vllm serve "$model" --port "$port" --dtype half --max-model-len 8192 \
-  --gpu-memory-utilization 0.92 --max-num-seqs 64 --enable-prefix-caching "$@" > "/tmp/serve-$port.log" 2>&1 &
+  --gpu-memory-utilization 0.92 --max-num-seqs 64 --enable-prefix-caching --enable-prompt-tokens-details "$@" > "/tmp/serve-$port.log" 2>&1 &
 for _ in $(seq 240); do curl -sf "localhost:$port/health" >/dev/null && { echo "$model ready on $port"; exit 0; }; sleep 5; done
 tail -n 40 "/tmp/serve-$port.log"; exit 1
 S

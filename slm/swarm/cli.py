@@ -18,7 +18,8 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
           manager: str = typer.Option("", help="Model that plans and writes the checks. Default: the worker."),
           manager_url: str = typer.Option("", help="Its server. Default: the workers' server."),
           bigger: str = typer.Option("", help="Model for what the workers can't solve."), bigger_url: str = "",
-          width: int = 4, level: str = "board", repairs: int = 1) -> None:
+          width: int = 4, level: str = "board", repairs: int = 1,
+          trained: bool = typer.Option(False, help="The workers use a LoRA made by `slm swarm train`.")) -> None:
     """Turn a numbered brief into a running FastAPI and Postgres project."""
     from slm.swarm.engine import Swarm, SwarmConfig
     from slm.swarm.manager import make_plan, split_brief, write_examples
@@ -36,7 +37,7 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
         got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger) for o in plan.operations])
         cases = {o.fn: x for o, x in zip(plan.operations, got, strict=True)}
         async with Sandbox() as box:
-            cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False)
+            cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False, trained=trained)
             swarm = Swarm(w, box, cfg, bigger=b, ledger=ledger)
             res = await swarm.build(plan, lines, cases)
         for u in res.units.values():
@@ -107,8 +108,9 @@ def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 2500, sta
 
 @app.command("train")
 def train_cmd(base: str, out: Path, data: Path = Path("out/swarm/train.jsonl"), epochs: int = 2, rank: int = 32, lr: float = 2e-4,
-              minutes: float = typer.Option(0, help="Stop at this wall time.")) -> None:
+              minutes: float = typer.Option(0, help="Stop at this wall time."),
+              short_prompt: bool = typer.Option(True, help="Train on the short instructions; run with trained=true then.")) -> None:
     """Train a worker LoRA on one GPU. Needs torch, transformers and peft."""
     from slm.swarm.train.lora import train
 
-    typer.echo(json.dumps(train(data, base, out, epochs=epochs, rank=rank, lr=lr, minutes=minutes)))
+    typer.echo(json.dumps(train(data, base, out, epochs=epochs, rank=rank, lr=lr, minutes=minutes, short_prompt=short_prompt)))

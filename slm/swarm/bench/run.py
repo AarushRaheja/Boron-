@@ -86,6 +86,7 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
     g = await grade(box, brief, files)
     return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
                   "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
+                  "tok_cached": ledger.total("tok_cached"),
                   "critical_tok": critical, "model_s": round(ledger.total("seconds"), 1), "wall_s": round(build_s, 1),
                   "by_role": _by_role(ledger)}
 

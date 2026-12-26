@@ -12,9 +12,12 @@ from pathlib import Path
 
 from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
 
+from slm.swarm.worker import SHORT_SYSTEM
+
 
 def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, lr: float = 2e-4, batch: int = 16, micro: int = 4,
-          max_len: int = 2048, seed: int = 0, minutes: float = 0) -> dict:
+          max_len: int = 2048, seed: int = 0, minutes: float = 0,
+          short_prompt: bool = True) -> dict:
     """`minutes` stops early at that wall time, with the schedule stretched to end there."""
     import torch
     from peft import LoraConfig, get_peft_model
@@ -25,7 +28,7 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
     rows = []
     for x in data.read_text().splitlines():
         m = json.loads(x)["messages"]
-        rows.append(Row(m[0]["content"], m[1]["content"], m[2]["content"]))
+        rows.append(Row(SHORT_SYSTEM if short_prompt else m[0]["content"], m[1]["content"], m[2]["content"]))
     tok = AutoTokenizer.from_pretrained(base)
     eos = tok.convert_tokens_to_ids("<|im_end|>")
     pad = tok.pad_token_id if tok.pad_token_id is not None else eos
