@@ -371,3 +371,21 @@ def test_two_adapters_with_one_name_do_not_share_cached_answers(tmp_path):
         for root in ("/loras/a", "/loras/b", "/loras/a"):
             assert (await served(root).ask("s", "u")).text == root
     run(go())
+
+
+def test_training_prefers_the_models_own_passing_answer(needs_sandbox, tmp_path):
+    from slm.swarm.train.data import build
+    from slm.swarm.train.tasks import make
+
+    golds = {make(s).fn: make(s).gold[make(s).fn] for s in range(6)}
+
+    def answer(system, user, seed):
+        fn = asked_for(user)
+        head, _, rest = golds[fn].partition("\n")
+        return f"{head}\n    mine = 1\n{rest}" if seed else f"{head}\n    return undefined_name"
+
+    out = tmp_path / "t.jsonl"
+    count = run(build(out, range(6), scripted(answer), own=True))
+    rows = [json.loads(x) for x in out.read_text().splitlines()]
+    assert count["own"] == count["write"] > 0 and count["repair"] == count["write"]
+    assert all("mine = 1" in r["messages"][2]["content"] for r in rows)

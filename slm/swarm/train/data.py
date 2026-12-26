@@ -201,11 +201,15 @@ async def build_manager(out: Path, seeds: range, slots: int = 6, check: int | No
 
 
 async def build(out: Path, seeds: range, model: Model | None = None, tries: int = 2, slots: int = 6,
-                check: int | None = None, trained: bool = False) -> dict[str, int]:
-    """Write the training file. `trained`: the model already has an adapter, so ask it with the short instructions. `check` runs only that many rules, which is enough to collect the model's own failures as repair
-    examples; the rest are written straight from the generator, which takes seconds instead of an hour."""
+                check: int | None = None, trained: bool = False, own: bool = False) -> dict[str, int]:
+    """Write the training file. `check` runs only that many rules, which is enough to collect the model's own failures as repair examples;
+    the rest are written straight from the generator, which takes seconds instead of an hour.
+    `trained`: the model already has an adapter, so ask it with the short instructions.
+    `own`: where one of the model's own answers passes, that answer is what it learns, and the solution only fills in for rules it can't solve.
+    Learning only from solutions fitted the adapters to the generator's style and cost them a third of the held-out endpoints. Teaching a
+    model its own correct answers loses less of what it knew (S3FT, arXiv 2502.08130)."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    count = {"write": 0, "repair": 0, "unusable": 0, "solved": 0, "attempts": 0}
+    count = {"write": 0, "repair": 0, "unusable": 0, "solved": 0, "attempts": 0, "own": 0}
     gate = asyncio.Semaphore(slots * 2)
     async with Sandbox(slots=slots) as box:
         with out.open("w") as f:
@@ -218,7 +222,7 @@ async def build(out: Path, seeds: range, model: Model | None = None, tries: int 
                         count["unusable"] += 1
                         return
                     base = prompt(task, random.Random(seed).choice(["contract", "board"]))
-                    rows, gold, op = [row(base, task.gold[task.fn], "write", seed)], task.gold[task.fn], task.plan.op(task.fn)
+                    target, op, failed, solved = task.gold[task.fn], task.plan.op(task.fn), [], []
                     for n in range(tries if model and run_it else 0):
                         r = await model.ask(SHORT_SYSTEM if trained else SYSTEM, base, seed=n, temperature=0.0 if n == 0 else 0.8)
                         count["attempts"] += 1
@@ -232,8 +236,13 @@ async def build(out: Path, seeds: range, model: Model | None = None, tries: int 
                             continue
                         if rep.ok:
                             count["solved"] += 1
+                            solved.append(code)
                         else:
-                            rows.append(row(retry_prompt(base, code, rep.facts()), gold, "repair", seed))
+                            failed.append(retry_prompt(base, code, rep.facts()))
+                    if own and solved:
+                        target = random.Random(seed).choice(solved)
+                        count["own"] += 1
+                    rows = [row(base, target, "write", seed), *(row(x, target, "repair", seed) for x in failed[:2])]
                     for x in rows:
                         count[x["kind"]] += 1
                         f.write(json.dumps(x) + "\n")
