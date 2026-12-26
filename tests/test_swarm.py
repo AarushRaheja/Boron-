@@ -11,7 +11,17 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.engine import Swarm, SwarmConfig
-from slm.swarm.manager import make_plan, missed_routes, parse_cases, parse_plan, plan_text, repair, sound, split_brief, tidy
+from slm.swarm.manager import (
+    make_plan,
+    missed_routes,
+    parse_cases,
+    parse_plan,
+    plan_text,
+    repair,
+    sound,
+    split_brief,
+    tidy,
+)
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -229,6 +239,21 @@ def test_a_plan_survives_its_text_format():
         got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger()))
         assert got.entities == b.plan().entities, b.id
         assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
+
+
+def test_a_skipped_table_is_asked_for_alone_and_a_flipped_route_is_fixed():
+    good = plan_text(SHOP.plan())
+    table = re.search(r"thing order_item\n(?:  .*\n)+", good).group()
+    prompts = []
+
+    def answer(system, user, seed):
+        prompts.append(user)
+        return table if len(prompts) > 1 else good.replace(table, "").replace("ask product low_stock", "do product low_stock")
+
+    got = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
+    assert {e.name for e in got.entities} == {e.name for e in SHOP.plan().entities}
+    assert {(o.fn, o.kind) for o in got.operations} == {(o.fn, o.kind) for o in SHOP.plan().operations}
+    assert len(prompts) == 2 and len(prompts[1].splitlines()) == 3
 
 
 def test_the_plan_is_asked_for_again_with_the_exact_gap():

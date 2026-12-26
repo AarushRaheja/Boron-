@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import re
@@ -127,15 +128,39 @@ def missed_routes(plan: BackendPlan, brief: list[str]) -> list[str]:
     return out
 
 
+def missed_things(raw: dict, brief: list[str]) -> list[int]:
+    """Numbers of the lines that describe a table ("Order item: qty (...)") the plan left out."""
+    have = {e["name"] for e in raw["entities"]}
+    out = []
+    for i, line in enumerate(brief, 1):
+        m = re.match(r"([A-Z]\w*(?: \w+){0,2}): \w+ \(", line)
+        if m and m.group(1).lower().replace(" ", "_") not in have:
+            out.append(i)
+    return out
+
+
+async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, system: str) -> dict:
+    """A small manager sometimes skips a table. It is asked for that one line alone, which costs a fraction of a new plan."""
+    lines = missed_things(raw, brief)
+    asked = await asyncio.gather(*(model.ask(system, plan_prompt([brief[0], brief[i - 1]]), max_tokens=300) for i in lines))
+    for r in asked:
+        ledger.add("plan", "", model.name, r)
+        with contextlib.suppress(ValueError):
+            have = {e["name"] for e in raw["entities"]}
+            raw["entities"] += [e for e in parse_plan(r.text, brief)["entities"] if e["name"] not in have]
+    return raw
+
+
 async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: int = 3, trained: bool = False) -> BackendPlan:
     """Ask, check, and ask again with the exact problems. The best valid plan wins if none covers every route."""
-    prompt = plan_prompt(brief)
+    prompt, system = plan_prompt(brief), PLAN_SHORT if trained else PLAN_SYSTEM
     say, best, problems = prompt, None, "no answer"
     for n in range(tries):
-        r = await model.ask(PLAN_SHORT if trained else PLAN_SYSTEM, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
+        r = await model.ask(system, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
         ledger.add("plan", "", model.name, r)
         try:
-            plan = tidy(BackendPlan.model_validate(repair(parse_plan(r.text, brief))), brief)
+            raw = await add_missed(model, parse_plan(r.text, brief), brief, ledger, system)
+            plan = tidy(BackendPlan.model_validate(repair(raw)), brief)
             gaps = missed_routes(plan, brief)
             if best is None or len(gaps) < best[0]:
                 best = (len(gaps), plan)
@@ -175,6 +200,10 @@ def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
     helpers = {o.name for o in plan.operations if o.kind == "helper"}
     ops = []
     for o in plan.operations:
+        other = o.model_copy(update={"kind": "query" if o.kind == "action" else "action"})
+        stated = [bool(re.search(rf"{x.method} {re.escape(x.path())}(?![\w/])", " ".join(brief))) for x in (o, other)] if o.kind != "helper" else []
+        if stated == [False, True]:
+            o = other  # the brief says GET where the plan says do, or the other way round
         own = rf"Shared calculation {o.name}\b" if o.kind == "helper" else rf"{o.method} {re.escape(o.path())}(?![\w/])"
         lines = [i for i, x in enumerate(brief, 1) if re.search(own, x)][:1] or [i for i in o.lines if 1 <= i <= len(brief)] or [1]
         text = " ".join(brief[i - 1] for i in lines)

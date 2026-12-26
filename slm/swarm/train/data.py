@@ -15,14 +15,37 @@ import re
 from pathlib import Path
 
 from slm.swarm.board import Board, rule_text
-from slm.swarm.checks import BadExample, Dropped, Report, _check, call, list_view, run_example
-from slm.swarm.manager import PLAN_SHORT, TEST_SHORT, cases_text, plan_prompt, plan_text, sound, test_prompt
+from slm.swarm.checks import (
+    BadExample,
+    Dropped,
+    Report,
+    _check,
+    call,
+    list_view,
+    run_example,
+)
+from slm.swarm.manager import (
+    PLAN_SHORT,
+    TEST_SHORT,
+    cases_text,
+    plan_prompt,
+    plan_text,
+    sound,
+    test_prompt,
+)
 from slm.swarm.model import Model
 from slm.swarm.sandbox import AppBroken, Sandbox
 from slm.swarm.scaffold import project_files, q
 from slm.swarm.spec import Example, Related, plural
 from slm.swarm.train.tasks import Task, make, make_project
-from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, retry_prompt, task_prompt
+from slm.swarm.worker import (
+    SHORT_SYSTEM,
+    SYSTEM,
+    BadCode,
+    extract,
+    retry_prompt,
+    task_prompt,
+)
 
 
 async def settle(box: Sandbox, task: Task) -> list[Example] | None:

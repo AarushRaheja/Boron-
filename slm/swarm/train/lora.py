@@ -12,7 +12,15 @@ import time
 from pathlib import Path
 
 from slm.swarm.worker import SHORT_SYSTEM, SYSTEM
-from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
+from slm.train.backprop import (
+    Row,
+    _prompt_encoder,
+    encode_rows,
+    lr_at,
+    pad_batch,
+    target_tokens,
+    total_steps,
+)
 
 
 def answer_loss(lm, ids, mask, labels):

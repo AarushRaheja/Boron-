@@ -21,7 +21,16 @@ from slm.swarm.model import Ledger, Model, Reply
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
-from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, extract_all, retry_prompt, task_prompt, whole_prompt
+from slm.swarm.worker import (
+    SHORT_SYSTEM,
+    SYSTEM,
+    BadCode,
+    extract,
+    extract_all,
+    retry_prompt,
+    task_prompt,
+    whole_prompt,
+)
 
 
 @dataclass(frozen=True)

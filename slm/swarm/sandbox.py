@@ -200,7 +200,7 @@ class Sandbox:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=self.work)
         try:
             line = await asyncio.wait_for(self.proc.stdout.readline(), 60)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             line = b""
         if not line:
             err = (await self.proc.stderr.read()).decode()[-600:] if self.proc.returncode is not None else "timed out"
