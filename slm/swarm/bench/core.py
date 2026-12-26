@@ -22,7 +22,7 @@ from slm.swarm.spec import BackendPlan, Entity, Example, Operation, Related, plu
 HOUSE_RULES = """House rules for every backend:
 - Python, FastAPI and Postgres (asyncpg). The database URL is in the environment variable DATABASE_URL.
 - Sign-up: POST /auth/signup with {"email", "password"} answers 201 with {"token"}. Every /api route needs the header
-  "Authorization: Bearer <token>" and answers 401 without a valid one. Users are in table users (id, email, ...).
+  "Authorization: Bearer <token>" and answers 401 without a valid one. Users are in table app_users (id, email, ...).
 - Each thing is stored in a table named by its plural, with exactly the fields listed, plus id (BIGSERIAL),
   owner_id (the user) and created_at. Fields set by the system can't be sent by the client (422).
 - Every thing has POST /api/<plural> (201), GET /api/<plural>, GET, PATCH and DELETE /api/<plural>/{id}.

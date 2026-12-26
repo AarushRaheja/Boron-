@@ -244,6 +244,21 @@ def test_a_schema_with_only_a_comment_is_the_apps_fault_not_a_crash(needs_sandbo
     assert not got.works and all(got.units.values())
 
 
+def test_a_project_may_have_its_own_users_and_sessions(needs_sandbox):
+    """Used to be refused: sign-in kept its rows in tables with those names. A gym has sessions, a clinic has users."""
+    plan = BackendPlan(name="gym", operations=[], entities=[
+        {"name": "user", "fields": ["name text"]}, {"name": "session", "fields": ["title text", "user ref(user)"]}])
+
+    async def go():
+        async with Sandbox() as box, box.app(project_files(plan, {})) as app:
+            me, _ = await app.sign_up()
+            a = await app.http.post("/api/users", json={"name": "Ada"}, headers=me)
+            b = await app.http.post("/api/sessions", json={"title": "Ropes", "user": a.json()["id"]}, headers=me)
+            assert (a.status_code, b.status_code) == (201, 201), (a.text, b.text)
+            assert (await app.http.get("/api/sessions", headers=me)).json()[0]["title"] == "Ropes"
+    run(go())
+
+
 # --- the manager ---------------------------------------------------------------------
 
 

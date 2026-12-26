@@ -32,7 +32,7 @@ async def _credentials(request):
 
 async def _start(pool, user_id):
     token = secrets.token_urlsafe(32)
-    await pool.execute("INSERT INTO sessions (token_hash, user_id) VALUES ($1, $2)", _digest(token), user_id)
+    await pool.execute("INSERT INTO app_sessions (token_hash, user_id) VALUES ($1, $2)", _digest(token), user_id)
     return {"token": token}
 
 
@@ -42,7 +42,7 @@ async def signup(request: Request):
     salt = secrets.token_hex(16)
     pool = request.app.state.pool
     try:
-        uid = await pool.fetchval("INSERT INTO users (email, salt, password_hash) VALUES ($1, $2, $3) RETURNING id",
+        uid = await pool.fetchval("INSERT INTO app_users (email, salt, password_hash) VALUES ($1, $2, $3) RETURNING id",
                                   email, salt, _hash(password, salt))
     except asyncpg.UniqueViolationError:
         raise Fail(409, "that email is taken") from None
@@ -53,7 +53,7 @@ async def signup(request: Request):
 async def login(request: Request):
     email, password = await _credentials(request)
     pool = request.app.state.pool
-    row = await pool.fetchrow("SELECT id, salt, password_hash FROM users WHERE email = $1", email)
+    row = await pool.fetchrow("SELECT id, salt, password_hash FROM app_users WHERE email = $1", email)
     if row is None or not hmac.compare_digest(_hash(password, row["salt"]), row["password_hash"]):
         raise Fail(401, "wrong email or password")
     return await _start(pool, row["id"])
@@ -61,7 +61,7 @@ async def login(request: Request):
 
 @router.post("/logout", status_code=204)
 async def logout(request: Request):
-    await request.app.state.pool.execute("DELETE FROM sessions WHERE token_hash = $1", _digest(bearer(request)))
+    await request.app.state.pool.execute("DELETE FROM app_sessions WHERE token_hash = $1", _digest(bearer(request)))
 
 
 def bearer(request):
@@ -72,7 +72,7 @@ def bearer(request):
 
 
 async def current_user(request: Request):
-    uid = await request.app.state.pool.fetchval("SELECT user_id FROM sessions WHERE token_hash = $1",
+    uid = await request.app.state.pool.fetchval("SELECT user_id FROM app_sessions WHERE token_hash = $1",
                                                 _digest(bearer(request)))
     if uid is None:
         raise Fail(401, "sign in first")

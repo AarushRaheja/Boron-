@@ -157,7 +157,7 @@ class App:
         if not token:
             raise AppBroken(f"sign-up answered {r.status_code}")
         try:
-            uid = await self.admin.fetchval("SELECT id FROM users WHERE email = $1", email)
+            uid = await self.admin.fetchval("SELECT id FROM app_users WHERE email = $1", email)
         except asyncpg.PostgresError:
             uid = None
         return {"Authorization": f"Bearer {token}"}, uid

@@ -73,7 +73,7 @@ def table_order(plan: BackendPlan) -> tuple[list[str], list[tuple[str, Field]]]:
 def schema_sql(plan: BackendPlan) -> str:
     order, late = table_order(plan)
     late_names = {(n, f.name) for n, f in late}
-    out = [TENANT_SQL, """CREATE TABLE users (
+    out = [TENANT_SQL, """CREATE TABLE app_users (
   id BIGSERIAL PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   salt TEXT NOT NULL,
@@ -81,9 +81,9 @@ def schema_sql(plan: BackendPlan) -> str:
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE sessions (
+CREATE TABLE app_sessions (
   token_hash TEXT PRIMARY KEY,
-  user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL REFERENCES app_users (id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 """]
@@ -91,7 +91,7 @@ CREATE TABLE sessions (
         e = plan.entity(name)
         t, fields = e.table, e.parsed()
         cols = ["  id BIGSERIAL PRIMARY KEY",
-                "  owner_id BIGINT NOT NULL DEFAULT current_setting('app.user_id')::bigint REFERENCES users (id)"]
+                "  owner_id BIGINT NOT NULL DEFAULT current_setting('app.user_id')::bigint REFERENCES app_users (id)"]
         for f in fields:
             line = column(plan, f)
             cols.append(line.split(" REFERENCES")[0] if (name, f.name) in late_names else line)

@@ -177,8 +177,8 @@ class BackendPlan(Strict):
         for n in {x for x in names if names.count(x) > 1}:
             problems.append(f"entity {n} is defined twice")
         for e in self.entities:
-            if not SLUG.match(e.name) or e.name in ("user", "session"):
-                problems.append(f"entity name {e.name!r} must be a singular snake_case word other than user or session")
+            if not SLUG.match(e.name) or e.table.startswith("app_"):
+                problems.append(f"entity name {e.name!r} must be a singular snake_case word that does not start with app_")
             problems += _field_problems(f"entity {e.name}", e.fields, names)
         order = {op.fn: i for i, op in enumerate(self.operations)}
         helpers = {op.fn for op in self.operations if op.kind == "helper"}
