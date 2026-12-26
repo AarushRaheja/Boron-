@@ -128,26 +128,26 @@ def missed_routes(plan: BackendPlan, brief: list[str]) -> list[str]:
     return out
 
 
-def missed_things(raw: dict, brief: list[str]) -> list[int]:
-    """Numbers of the lines that describe a table ("Order item: qty (...)") the plan left out."""
+def missed_things(raw: dict, brief: list[str]) -> list[tuple[str, str]]:
+    """Tables the brief describes ("Order item: qty (...)") and the plan left out: the name, and the fields as the brief says them."""
     have = {e["name"] for e in raw["entities"]}
     out = []
-    for i, line in enumerate(brief, 1):
-        m = re.match(r"([A-Z]\w*(?: \w+){0,2}): \w+ \(", line)
-        if m and m.group(1).lower().replace(" ", "_") not in have:
-            out.append(i)
+    for line in brief:
+        m = re.match(r"([A-Z]\w*(?: \w+){0,2}): (\w+ \(.*)", line)
+        if m and (name := m.group(1).lower().replace(" ", "_")) not in have:
+            out.append((name, m.group(2)))
     return out
 
 
 async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, system: str) -> dict:
-    """A small manager sometimes skips a table. It is asked for that one line alone, which costs a fraction of a new plan."""
-    lines = missed_things(raw, brief)
-    asked = await asyncio.gather(*(model.ask(system, plan_prompt([brief[0], brief[i - 1]]), max_tokens=300) for i in lines))
-    for r in asked:
+    """A small manager sometimes skips a table. It is asked for that one alone, which costs a fraction of a new plan.
+    The table is called Record in that question: "Vote" or "Order" alone reads as something to do."""
+    missed = missed_things(raw, brief)
+    asked = await asyncio.gather(*(model.ask(system, plan_prompt([brief[0], f"Record: {fields}"]), max_tokens=300) for _, fields in missed))
+    for (name, _), r in zip(missed, asked, strict=True):
         ledger.add("plan", "", model.name, r)
         with contextlib.suppress(ValueError):
-            have = {e["name"] for e in raw["entities"]}
-            raw["entities"] += [e for e in parse_plan(r.text, brief)["entities"] if e["name"] not in have]
+            raw["entities"].append({"name": name, "fields": parse_plan(r.text, brief)["entities"][0]["fields"]})
     return raw
 
 
