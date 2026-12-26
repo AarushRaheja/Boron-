@@ -28,11 +28,12 @@ def answer_loss(lm, ids, mask, labels):
 
 def train(data: Path, base: str, out: Path, *, epochs: int = 1, rank: int = 32, lr: float = 1e-4, batch: int = 16, micro: int = 4,
           max_len: int = 2048, seed: int = 0, minutes: float = 0,
-          short_prompt: bool = True, four_bit: bool = False) -> dict:
-    """`minutes` stops early at that wall time, with the schedule stretched to end there. `four_bit` (QLoRA) fits a 7B on a T4."""
+          short_prompt: bool = True, four_bit: bool = False, resume: Path | None = None) -> dict:
+    """`minutes` stops early at that wall time, with the schedule stretched to end there. `four_bit` (QLoRA) fits a 7B on a T4.
+    `resume` goes on from an adapter instead of starting a new one."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
-    from peft import LoraConfig, get_peft_model
+    from peft import LoraConfig, PeftModel, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     rng = random.Random(seed)
@@ -59,7 +60,8 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 1, rank: int = 32, 
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
-    model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=rank, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM"))
+    fresh = LoraConfig(r=rank, lora_alpha=rank, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")
+    model = PeftModel.from_pretrained(model, str(resume), is_trainable=True) if resume else get_peft_model(model, fresh)
     params = [p for p in model.parameters() if p.requires_grad]
     for p in params:
         p.data = p.data.float()
@@ -100,6 +102,6 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 1, rank: int = 32, 
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out))
     meta = {"base": base, "examples": len(examples), "dropped": dropped, "steps": step, "planned_steps": steps, "epochs": epochs, "rank": rank,
-            "four_bit": four_bit, "lr": lr, "seconds": round(time.time() - t0), "loss": [round(sum(losses[:10]) / 10, 4), round(sum(losses[-10:]) / 10, 4)]}
+            "four_bit": four_bit, "resume": str(resume or ""), "lr": lr, "seconds": round(time.time() - t0), "loss": [round(sum(losses[:10]) / 10, 4), round(sum(losses[-10:]) / 10, 4)]}
     (out / "train_meta.json").write_text(json.dumps(meta, indent=2))
     return meta
