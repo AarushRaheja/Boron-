@@ -6,6 +6,7 @@ The learning-rate schedule, label mask and padding are the ones slm/train alread
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 from pathlib import Path
@@ -29,6 +30,7 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
           max_len: int = 2048, seed: int = 0, minutes: float = 0,
           short_prompt: bool = True, four_bit: bool = False) -> dict:
     """`minutes` stops early at that wall time, with the schedule stretched to end there. `four_bit` (QLoRA) fits a 7B on a T4."""
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -93,6 +95,8 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
             step += 1
             if step % 10 == 0:
                 print(f"step {step}/{steps} loss {sum(losses[-10:]) / 10:.4f} {time.time() - t0:.0f}s", flush=True)
+            if step % 40 == 0:
+                model.save_pretrained(f"{out}-step{step}")  # a crash loses minutes, not the run
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out))
     meta = {"base": base, "examples": len(examples), "dropped": dropped, "steps": step, "planned_steps": steps, "epochs": epochs, "rank": rank,
