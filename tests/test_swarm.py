@@ -10,6 +10,7 @@ import pytest
 from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
+from slm.swarm.bench.run import plan_differences
 from slm.swarm.bench.valid import VALID
 from slm.swarm.checks import check
 from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
@@ -488,3 +489,26 @@ def test_whole_drafts_are_mixed_and_made_only_when_needed(needs_sandbox):
             _, res = await swarm(lambda s, u, seed: "```python\n" + "\n\n".join(gold.values()) + "\n```", box, together=True, drafts=3)
             assert res.ok and len(res.ledger.calls) == 1
     run(go())
+
+
+def test_what_the_brief_states_corrects_the_plan():
+    """Slips Qwen3.5-9B made on the dev briefs: a helper nobody asked for, inputs from the answer, a missing {id}, a field open to clients."""
+    for b in DEV + VALID:
+        plan = b.plan()
+        assert tidy(plan, b.lines()).model_dump() == plan.model_copy(update={"name": plan.name}).model_dump(), b.id
+    brief = next(b for b in DEV if b.id == "polls")
+    raw = brief.plan().model_dump()
+    tally = next(o for o in raw["operations"] if o["name"] == "tally")
+    tally |= {"on": "all", "uses": ["counted"], "inputs": ["votes int"]}
+    raw["operations"].insert(0, {"name": "counted", "kind": "helper", "entity": tally["entity"], "on": "one", "lines": tally["lines"], "inputs": [], "uses": []})
+    for e in raw["entities"]:
+        e["fields"] = [f.replace(" readonly", "") for f in e["fields"]]
+    got = tidy(BackendPlan.model_validate(raw), brief.lines())
+    assert plan_differences(brief.plan(), got) == []
+
+
+def test_the_last_try_leaves_out_a_line_nobody_can_read():
+    text = "thing order\n  total int\n  items ref(order_item) all\nthing order_item\n  order ref(order)"
+    with pytest.raises(ValueError, match="items"):
+        parse_plan(text, ["A shop."])
+    assert parse_plan(text, ["A shop."], lenient=True)["entities"][0]["fields"] == ["total int"]

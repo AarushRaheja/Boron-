@@ -56,8 +56,8 @@ class PlanFailed(RuntimeError):
     pass
 
 
-def parse_plan(text: str, brief: list[str]) -> dict:
-    """The plan's lines as data. Raises ValueError that quotes the line it can't read."""
+def parse_plan(text: str, brief: list[str], lenient: bool = False) -> dict:
+    """The plan's lines as data. Raises ValueError that quotes the line it can't read, or leaves that line out when `lenient`."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     things: list[dict] = []
     ops: list[dict] = []
@@ -77,7 +77,7 @@ def parse_plan(text: str, brief: list[str]) -> dict:
             fields.append(line)
         elif word[0] == "thing":
             fields = []  # a title, not a table: names have one word
-        elif line and (raw.startswith("  ") or word[0] in ("thing", "do", "ask", "calc")):
+        elif not lenient and line and (raw.startswith("  ") or word[0] in ("thing", "do", "ask", "calc")):
             raise ValueError(f"can't read this line of the plan: {line[:120]}")
     things = [t for t in things if t["fields"]]
     if not things:
@@ -156,7 +156,7 @@ async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: in
         r = await model.ask(system, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
         ledger.add("plan", "", model.name, r)
         try:
-            raw = await add_missed(model, parse_plan(r.text, brief), brief, ledger, system)
+            raw = await add_missed(model, parse_plan(r.text, brief, lenient=n == tries - 1 and best is None), brief, ledger, system)
             plan = tidy(BackendPlan.model_validate(repair(raw)), brief)
             gaps = missed_routes(plan, brief)
             if best is None or len(gaps) < best[0]:
@@ -192,22 +192,51 @@ def repair(raw: dict) -> dict:
     return raw
 
 
+ROUTE = r"\b(?:GET|POST|PATCH|DELETE) /api/"
+
+
+def _stated(field: str, thing: str, brief: list[str]) -> str:
+    """A field the brief says is set by the system can't be sent by a client, whatever the plan says."""
+    name = field.split(" ")[0]
+    line = next((x for x in brief if re.match(rf"{thing.replace('_', ' ')}: ", x, re.IGNORECASE)), "")
+    said = re.search(rf"(?:[:;] ){name} \(([^()]*(?:\([^()]*\)[^()]*)*)\)", line)
+    if said and "set by the system" in said.group(1) and " readonly" not in field:
+        return field.replace(" required", "") + " readonly"
+    return field
+
+
+def _as_stated(o: Operation, brief: list[str]) -> Operation:
+    """The same operation as POST or GET, with or without {id}, whichever the brief spells out."""
+    text = " ".join(brief)
+    kinds = ["query", "action"] if o.kind == "query" else ["action", "query"]
+    ways = [o.model_copy(update={"kind": k, "on": on}) for on in (o.on, "all" if o.on == "one" else "one") for k in kinds]
+    return next((x for x in ways if re.search(rf"{x.method} {re.escape(x.path())}(?![\w/])", text)), o)
+
+
 def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
-    """Facts the brief states outright are taken from the brief: the route on an operation's own line, and helpers it names."""
-    helpers = {o.name for o in plan.operations if o.kind == "helper"}
+    """Facts the brief states outright are taken from the brief: an operation's route and the line it is on, whether it takes anything,
+    the helpers it names, and which fields the system sets. A helper that stands for a line with a route of its own was made up."""
     ops = []
     for o in plan.operations:
-        other = o.model_copy(update={"kind": "query" if o.kind == "action" else "action"})
-        stated = [bool(re.search(rf"{x.method} {re.escape(x.path())}(?![\w/])", " ".join(brief))) for x in (o, other)] if o.kind != "helper" else []
-        if stated == [False, True]:
-            o = other  # the brief says GET where the plan says do, or the other way round
-        own = rf"Shared calculation {o.name}\b" if o.kind == "helper" else rf"{o.method} {re.escape(o.path())}(?![\w/])"
-        lines = [i for i, x in enumerate(brief, 1) if re.search(own, x)][:1] or [i for i in o.lines if 1 <= i <= len(brief)] or [1]
-        text = " ".join(brief[i - 1] for i in lines)
-        uses = [h for h in helpers if h != o.fn and re.search(rf"\b{h}\b", text)] or o.uses
-        ops.append(o.model_copy(update={"lines": lines, "uses": sorted(uses)[:4]}))
+        if o.kind == "helper":
+            at = [i for i, x in enumerate(brief, 1) if re.search(rf"Shared calculation {o.name}\b", x)] or [i for i in o.lines if 1 <= i <= len(brief)]
+            if at and re.search(ROUTE, brief[at[0] - 1]):
+                continue
+        else:
+            o = _as_stated(o, brief)
+            at = [i for i, x in enumerate(brief, 1) if re.search(rf"{o.method} {re.escape(o.path())}(?![\w/])", x)] or \
+                 [i for i in o.lines if 1 <= i <= len(brief)]
+        lines = at[:1] or [1]
+        text = brief[lines[0] - 1]
+        named = re.search(ROUTE + "|Shared calculation ", text)
+        inputs = [f for f in o.inputs if re.search(rf"\btakes\b.*\b{f.split(' ')[0]}\b", text)] if named else o.inputs
+        ops.append(o.model_copy(update={"lines": lines, "inputs": inputs}))
+    helpers = {o.name for o in ops if o.kind == "helper"}
+    ops = [o.model_copy(update={"uses": sorted([h for h in helpers if h != o.fn and re.search(rf"\b{h}\b", brief[o.lines[0] - 1])]
+                                               or [u for u in o.uses if u in helpers])[:4]}) for o in ops]
     try:
-        return BackendPlan(name=plan.name, entities=plan.entities, operations=ops)
+        return BackendPlan(name=plan.name, operations=ops,
+                           entities=[e.model_copy(update={"fields": [_stated(f, e.name, brief) for f in e.fields]}) for e in plan.entities])
     except ValidationError:
         return plan
 
