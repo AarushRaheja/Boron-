@@ -26,7 +26,7 @@ def answer_keys(rule: str) -> list[str]:
     return [k.strip() for k in found[0].split(",")] if len(found) == 1 else []
 
 
-CHANGE = re.compile(r"(?:take\b.*\bfrom|set|add|give|subtract|deduct|increase|decrease|reduce|raise|lower|put)\b(?! up)", re.I)
+CHANGE = re.compile(r"(?:take\b.*\bfrom|set|add|give|subtract|deduct|increase|decrease|reduce|raise|lower|put)\b(?! up)", re.IGNORECASE)
 
 
 def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:

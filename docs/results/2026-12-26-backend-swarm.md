@@ -69,15 +69,21 @@ How far to trust this:
 
 ## What the demo found
 
-A new brief, a climbing gym ([gym.txt](../../slm/swarm/examples/gym.txt)), broke three things the benchmark never did. All are fixed and tested:
+A new brief, a climbing gym ([gym.txt](../../slm/swarm/examples/gym.txt)), broke things the benchmark never did. All are fixed and tested:
 
 - A project with its own `session` was refused, because sign-in used that table name.
 - The booking endpoint was reported ok with 0 checks, and it booked twice and never took the credits. Test cases with one kind of slip are
   repaired now, a second model is asked when none is left, forgotten changes are read from the code, and `build` names what nothing checked.
-- A guest list returned member ids as names. That counts as a failure now.
+- A guest list returned member ids as names, and a refund added the price to the member's id. Both count as failures now.
 
-These came after the held-out scoring, so the tables above don't include them.
+With the fixes the app is built from its nine sentences in 15 seconds on the two T4s (17 calls, 12,313 tokens in, 4,428 out), and all 16 requests
+of [a walkthrough](../../slm/swarm/examples/try_gym.py) behave as the brief says: book, pay, full, banned, cancel, refund, and another customer sees
+nothing. `build` still printed FAIL for the guest list, because the test the model wrote for it was wrong, not the code. The brief was changed
+once on the way, from "return the names" to "return {name}".
 
+These fixes came after the held-out scoring, so the tables above don't include them. On the tuning briefs they change nothing, up or down (of 29,
+two seeds): from the brief alone 25 and 25 with three drafts, 22 and 24 with one, which is why `build` uses three. With our test cases one draft
+gets 26 and 25, three 25 and 26, the single agent 25 and 21, best of 4 24 and 26. On those easier briefs the swarm's lead is small.
 
 ## Reproduce
 
