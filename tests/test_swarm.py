@@ -11,7 +11,7 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.engine import Swarm, SwarmConfig
-from slm.swarm.manager import make_plan, missed_routes, repair, sound, split_brief
+from slm.swarm.manager import make_plan, missed_routes, parse_cases, plan_text, repair, sound, split_brief
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import project_files
@@ -207,18 +207,32 @@ def test_unusable_replies_say_what_is_wrong(src, why):
 # --- the manager ---------------------------------------------------------------------
 
 
+def test_a_plan_survives_its_text_format():
+    for b in DEV + HELDOUT:
+        got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger()))
+        assert got.entities == b.plan().entities, b.id
+        assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
+
+
 def test_the_plan_is_asked_for_again_with_the_exact_gap():
-    good = SHOP.plan().model_dump(mode="json")
-    short = {**good, "operations": [o for o in good["operations"] if o["name"] != "cancel"]}
+    good = plan_text(SHOP.plan())
+    short = re.sub(r"do order cancel.*\n", "", good)
     prompts = []
 
     def answer(system, user, seed):
         prompts.append(user)
-        return json.dumps(good if "had problems" in user else short)
+        return good if "had problems" in user else short
 
     plan = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
     assert {o.fn for o in plan.operations} == {o.fn for o in SHOP.plan().operations}
     assert len(prompts) == 2 and "asks for POST /api/orders/{id}/cancel, which no operation provides" in prompts[1]
+
+
+def test_cases_are_read_from_plain_lines():
+    ex, = parse_cases("case 409\n  row status=paid, total=3\n  with product name=a, b, stock=0\n  send\n  get\ncase x\n  row a=1\n")
+    assert ex.status == 409 and ex.row == {"status": "paid", "total": 3}
+    assert ex.related[0].entity == "product" and ex.related[0].values == {"name": "a, b", "stock": 0}
+    assert parse_cases("case 200\n  row total") == []
 
 
 def test_reference_plans_cover_their_briefs():

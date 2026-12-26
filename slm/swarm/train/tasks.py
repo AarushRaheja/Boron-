@@ -513,36 +513,62 @@ class Task:
 
 
 def make(seed: int) -> Task:
+    """One rule to practise, sometimes with a shared calculation it has to call."""
     r = random.Random(seed)
     w = World(r)
     ops, brief, gold = [], [f"A system for {w.A}.", *_entity_lines(w)], {}
-    helper = None
-    if r.random() < 0.3:
-        helper = r.choice(["compute", "work_out", "get"]) + "_" + r.choice(["total", "score", "share", "rest", "delay"])
-        r.choice(HELPERS)(w)
-        ops.append(_op(w, helper, "helper", "one", brief, gold, []))
-    kind = r.choices(["action", "one", "all", "helper"], [6, 2, 2, 1])[0]
-    if kind == "helper" and helper:
-        return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, helper, _cases(w, r, ops[0]))
-    h_inputs = w.inputs
+    helper = _helper(w, ops, brief, gold) if r.random() < 0.3 else None
+    if helper and r.random() < 0.1:
+        op = helper
+    else:
+        op = _operation(w, ops, brief, gold, helper)
+    return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, op.fn, _cases(w, r, op))
+
+
+def make_project(seed: int) -> Task:
+    """A whole brief with two to six operations, for practising plans."""
+    r = random.Random(f"project {seed}")
+    w = World(r)
+    ops, brief, gold = [], [r.choice(["A system for {}.", "Software that manages {}.", "{} and everything around them."]).format(w.A), *_entity_lines(w)], {}
+    helper = _helper(w, ops, brief, gold) if r.random() < 0.6 else None
+    for _ in range(r.choice([2, 3, 4, 5])):
+        _operation(w, ops, brief, gold, helper)
+    return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, ops[-1].fn, [])
+
+
+def _fresh(w: World) -> None:
     w.text, w.code, w.inputs, w.have, w.uses = [], [], [], set(), []
-    if kind == "action" or kind == "helper":
+
+
+def _helper(w: World, ops: list[Operation], brief: list[str], gold: dict[str, str]) -> Operation:
+    _fresh(w)
+    w.r.choice(HELPERS)(w)
+    name = w.r.choice(["compute", "work_out", "get"]) + "_" + w.r.choice(["total", "score", "share", "rest", "delay"])
+    ops.append(_op(w, name, "helper", "one", brief, gold, []))
+    return ops[-1]
+
+
+def _operation(w: World, ops: list[Operation], brief: list[str], gold: dict[str, str], helper: Operation | None) -> Operation:
+    r = w.r
+    _fresh(w)
+    kind = r.choices(["action", "one", "all"], [6, 2, 2])[0]
+    if kind == "action":
         if helper and r.random() < 0.85:
             for g in r.sample(GUARDS[:9], r.choice([0, 1, 2])):
                 g(w)
-            args = "".join(f", {w.ask(x)}" for x in h_inputs)
+            args = "".join(f", {w.ask(x)}" for x in helper.inputs)
             w.once("set:num")
-            w.say(f"Set {w.num} to {helper}.", f"{w.num} becomes what {helper} returns.")
-            w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}=await {helper}(db, {w.a}{args}))')
-            w.uses = [helper]
+            w.say(f"Set {w.num} to {helper.name}.", f"{w.num} becomes what {helper.name} returns.")
+            w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}=await {helper.name}(db, {w.a}{args}))')
+            w.uses = [helper.name]
         action(w)
-        name, k, on = r.choice(VERBS), "action", "one"
+        words, k, on = VERBS, "action", "one"
     else:
         r.choice(ONE if kind == "one" else ALL)(w)
-        name, k, on = r.choice(NOUNS), "query", kind
-    op = _op(w, name, k, on, brief, gold, w.uses)
-    ops.append(op)
-    return Task(BackendPlan(name=w.a, entities=w.entities, operations=ops), brief, gold, op.fn, _cases(w, r, op))
+        words, k, on = NOUNS, "query", kind
+    taken = {o.name for o in ops}
+    ops.append(_op(w, r.choice([x for x in words if x not in taken]), k, on, brief, gold, w.uses))
+    return ops[-1]
 
 
 def _entity_lines(w: World) -> list[str]:

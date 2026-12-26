@@ -19,7 +19,8 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
           manager_url: str = typer.Option("", help="Its server. Default: the workers' server."),
           bigger: str = typer.Option("", help="Model for what the workers can't solve."), bigger_url: str = "",
           width: int = 4, level: str = "board", repairs: int = 1,
-          trained: bool = typer.Option(False, help="The workers use a LoRA made by `slm swarm train`.")) -> None:
+          trained: bool = typer.Option(False, help="The workers use a LoRA made by `slm swarm train`."),
+          manager_trained: bool = typer.Option(False, help="So does the manager.")) -> None:
     """Turn a numbered brief into a running FastAPI and Postgres project."""
     from slm.swarm.engine import Swarm, SwarmConfig
     from slm.swarm.manager import make_plan, split_brief, write_examples
@@ -32,9 +33,9 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
         w = Model(worker, url)
         m = Model(manager or worker, manager_url or url) if manager or manager_url else w
         b = Model(bigger, bigger_url or url) if bigger else None
-        plan = await make_plan(m, lines, ledger)
+        plan = await make_plan(m, lines, ledger, trained=manager_trained)
         typer.echo(f"Plan: {len(plan.entities)} tables, {len(plan.operations)} operations")
-        got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger) for o in plan.operations])
+        got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger, manager_trained) for o in plan.operations])
         cases = {o.fn: x for o, x in zip(plan.operations, got, strict=True)}
         async with Sandbox() as box:
             cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False, trained=trained)
@@ -95,12 +96,18 @@ def report(files: list[Path]) -> None:
 
 @app.command("train-data")
 def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 2500, start: int = 0, tries: int = 2,
+               manager: bool = typer.Option(False, help="Make plans and test cases, to train the manager, instead of code."),
                model: str = typer.Option("", help="The model to be trained: its real failures become repair examples."), url: str = URL) -> None:
     """Make practice rules with solutions that were run and checked."""
     from slm.swarm.model import Model
     from slm.swarm.train.data import build as make_data
 
     async def go() -> None:
+        from slm.swarm.train.data import build_manager
+
+        if manager:
+            typer.echo(json.dumps(await build_manager(out, range(start, start + rules))))
+            return
         m = Model(model, url, parallel=16) if model else None
         typer.echo(json.dumps(await make_data(out, range(start, start + rules), m, tries)))
 

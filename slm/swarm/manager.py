@@ -1,7 +1,8 @@
-"""The manager SLM: brief in, checked plan out. And the tester, which writes cases without seeing any code."""
+"""The manager SLM: brief in, checked plan out. Plans are short plain lines, half the tokens of JSON. And the tester, which writes cases without seeing any code."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 
@@ -9,60 +10,94 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, ExampleSet, Field, Operation
+from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation
 
-PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Answer with JSON only, on one line.
+PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
 
-entities: every thing the brief describes with a list of fields. name is singular snake_case. Each field is one string:
-  name type [required] [unique] [readonly] [default X] [min N] [max N]
-  type is text, int, number, bool, date, enum(a,b,c) or ref(entity). whole number = int, the id of a X = ref(X),
-  one of a, b = enum(a,b), starts as X = default X, set by the system = readonly, at least N = min N.
-  Never list id, owner_id or created_at.
-operations: one for each line that starts with GET, POST or Shared calculation. Plain create, list and delete need none.
-  GET /api/things/{id}/size          -> name size, kind query, entity thing, on one
-  POST /api/things/{id}/paint        -> name paint, kind action, entity thing, on one
-  GET /api/things/newest             -> name newest, kind query, entity thing, on all
-  Shared calculation thing_weight    -> name thing_weight, kind helper, entity the one it is about, on one
-  inputs: what follows "takes", in the field format above. An id taken as input is int.
-  lines: the number of the brief line. uses: names of shared calculations that line mentions.
+thing <name>                      one for every thing the brief describes, singular, snake_case
+  <field> <type> [options]        one line per field. Never id, owner_id or created_at.
+do <thing> <name> <one|all> <line number>      for POST /api/<things>/{id}/<name>; "all" when the path has no {id}
+ask <thing> <name> <one|all> <line number>     for GET /api/<things>/{id}/<name>; "all" when the path has no {id}
+calc <name> <thing> <one|all> <line number>    for a shared calculation, with the thing it is about
+  <input> <type> [options]        under do, ask and calc: what follows "takes" in that line of the brief
+
+Types: text, int (whole number), number, bool (true or false), date, enum(a,b,c) (one of), ref(thing) (the id of a thing).
+Options: required, unique, readonly (set by the system), default X (starts as X), min N (at least), max N (at most).
+An input that is an id is int. Plain create, list and delete need no line.
 
 Example brief:
 1. A bike rental.
 2. Bike: name (text, required); daily (whole number, at least 0, starts as 0); free (true or false, starts as true, set by the system).
-3. Rental: bike (the id of a bike, required); cost (whole number, starts as 0, set by the system).
+3. Rental: bike (the id of a bike, required); size (one of small, large, starts as small); cost (whole number, starts as 0, set by the system).
 4. Shared calculation rent_price takes days (whole number, required). Returns daily times days for the bike.
 5. POST /api/bikes/{id}/rent takes days (whole number, required, at least 1). If the bike is not free answer 409. Create a rental with cost from rent_price.
-Example answer:
-{"name":"bike rental","entities":[{"name":"bike","fields":["name text required","daily int default 0 min 0",\
-"free bool default true readonly"]},{"name":"rental","fields":["bike ref(bike) required","cost int default 0 readonly"]}],\
-"operations":[{"name":"rent_price","kind":"helper","entity":"bike","on":"one","inputs":["days int required"],"lines":[4],"uses":[]},\
-{"name":"rent","kind":"action","entity":"bike","on":"one","inputs":["days int required min 1"],"lines":[5],"uses":["rent_price"]}]}"""
+6. GET /api/bikes/busy. List the bikes that are not free.
+Example plan:
+thing bike
+  name text required
+  daily int default 0 min 0
+  free bool default true readonly
+thing rental
+  bike ref(bike) required
+  size enum(small,large) default small
+  cost int default 0 readonly
+calc rent_price bike one 4
+  days int required
+do bike rent one 5
+  days int required min 1
+ask bike busy all 6"""
+
+
+PLAN_SHORT = "You turn a numbered brief for a backend into a plan."
 
 
 class PlanFailed(RuntimeError):
     pass
 
 
-def plan_schema() -> dict:
-    """The JSON schema the server enforces while decoding: field lines can't be malformed."""
-    s = {"type": "string", "pattern": FIELD_PATTERN}
-    slug = {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
-    op = {"name": slug, "kind": {"enum": ["action", "query", "helper"]}, "entity": slug, "on": {"enum": ["one", "all"]},
-          "inputs": {"type": "array", "items": s, "maxItems": 8},
-          "lines": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 4},
-          "uses": {"type": "array", "items": slug, "maxItems": 4}}
-    entity = {"name": slug, "fields": {"type": "array", "items": s, "minItems": 1, "maxItems": 14}}
+def parse_plan(text: str, brief: list[str]) -> dict:
+    """The plan's lines as data. Raises ValueError that quotes the line it can't read."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    things: list[dict] = []
+    ops: list[dict] = []
+    fields: list[str] | None = None
+    for raw in text.splitlines():
+        line = raw.strip().strip("`").strip()
+        word = line.split(" ")
+        if word[0] == "thing" and len(word) == 2:
+            things.append({"name": word[1], "fields": []})
+            fields = things[-1]["fields"]
+        elif word[0] in ("do", "ask", "calc") and len(word) == 5 and word[3] in ("one", "all") and word[4].isdigit():
+            name, entity = (word[1], word[2]) if word[0] == "calc" else (word[2], word[1])
+            ops.append({"name": name, "kind": {"do": "action", "ask": "query", "calc": "helper"}[word[0]], "entity": entity,
+                        "on": word[3], "lines": [int(word[4])], "inputs": []})
+            fields = ops[-1]["inputs"]
+        elif re.fullmatch(FIELD_PATTERN, line) and fields is not None:
+            fields.append(line)
+        elif line and (raw.startswith("  ") or word[0] in ("thing", "do", "ask", "calc")):
+            raise ValueError(f"can't read this line of the plan: {line[:120]}")
+    if not things:
+        raise ValueError("the plan has no things")
+    return {"name": brief[0][:60].strip(" .") or "backend", "entities": things, "operations": ops}
 
-    def obj(p: dict) -> dict:
-        return {"type": "object", "properties": p, "required": list(p), "additionalProperties": False}
 
-    return obj({"name": {"type": "string", "maxLength": 60},
-                "entities": {"type": "array", "items": obj(entity), "minItems": 1, "maxItems": 8},
-                "operations": {"type": "array", "items": obj(op), "maxItems": 16}})
+def plan_text(plan: BackendPlan) -> str:
+    """The plan in the format the manager writes."""
+    out = []
+    for e in plan.entities:
+        out += [f"thing {e.name}", *(f"  {f}" for f in e.fields)]
+    for o in plan.operations:
+        head = f"calc {o.name} {o.entity}" if o.kind == "helper" else f"{'do' if o.kind == 'action' else 'ask'} {o.entity} {o.name}"
+        out += [f"{head} {o.on} {o.lines[0]}", *(f"  {f}" for f in o.inputs)]
+    return "\n".join(out)
 
 
 def numbered(brief: list[str]) -> str:
     return "\n".join(f"{i}. {x}" for i, x in enumerate(brief, 1))
+
+
+def plan_prompt(brief: list[str]) -> str:
+    return f"Brief:\n{numbered(brief)}"
 
 
 def split_brief(text: str) -> list[str]:
@@ -89,25 +124,25 @@ def missed_routes(plan: BackendPlan, brief: list[str]) -> list[str]:
     return out
 
 
-async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: int = 3) -> BackendPlan:
+async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: int = 3, trained: bool = False) -> BackendPlan:
     """Ask, check, and ask again with the exact problems. The best valid plan wins if none covers every route."""
-    prompt = f"Brief:\n{numbered(brief)}"
+    prompt = plan_prompt(brief)
     say, best, problems = prompt, None, "no answer"
     for n in range(tries):
-        r = await model.ask(PLAN_SYSTEM, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2500, schema=plan_schema())
+        r = await model.ask(PLAN_SHORT if trained else PLAN_SYSTEM, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
         ledger.add("plan", "", model.name, r)
         try:
-            plan = tidy(BackendPlan.model_validate(repair(json.loads(r.text))), brief)
+            plan = tidy(BackendPlan.model_validate(repair(parse_plan(r.text, brief))), brief)
             gaps = missed_routes(plan, brief)
             if best is None or len(gaps) < best[0]:
                 best = (len(gaps), plan)
             if not gaps:
                 return plan
             problems = "; ".join(gaps[:4])
-        except json.JSONDecodeError:
-            problems = "the JSON was cut off; keep it short"
         except ValidationError as e:
             problems = "; ".join(x["msg"].removeprefix("Value error, ") for x in e.errors()[:3])
+        except ValueError as e:
+            problems = str(e)
         say = f"{prompt}\n\nYour last plan had problems: {problems}\nLast plan:\n{r.text[:4000]}\n\nWrite the corrected plan."
     if best is None:
         raise PlanFailed(problems)
@@ -149,42 +184,101 @@ def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
 
 # --- the tester -----------------------------------------------------------------
 
-TEST_SYSTEM = """You write test cases for one rule of a backend. Answer with JSON only: {"examples": [...]}.
-Write one case where the rule succeeds and one for each error the rule names, at most 5.
+TEST_SYSTEM = """You write test cases for one rule of a backend: one where it succeeds and one for each error the rule names, at \
+most 5. Write the cases and nothing else, in this format:
 
-row: field values of the record in the URL. related: other records that must exist, as {"entity", "values"}.
-input: the request fields. status: 200 when it succeeds, otherwise the number in the rule.
-returns: fields the answer must have, only values you are certain of. after: field values of the record in the URL afterwards.
-Links between records are filled in for you. The record in the URL has id 1; other records of each kind count up from 1
-in the order listed (from 2 if they are the same kind as the one in the URL). Only use fields that are listed.
+case <status>                       200 when it succeeds, otherwise the number in the rule
+  row <field>=<value>, ...          the record in the URL
+  with <thing> <field>=<value>, ... another record that exists; repeat the line for more
+  send <field>=<value>, ...         the request
+  get <field>=<value>, ...          what the answer must contain; only values you are certain of
+  then <field>=<value>, ...         the record in the URL afterwards
+
+Leave out lines you don't need, and links between records: they are filled in for you. The record in the URL has id 1. Other \
+records count up from 1 in the order listed, from 2 if they are the same kind as the one in the URL. Only use fields that are \
+listed. Keep numbers small. The result of a shared calculation is "get value=...". When the \
+answer is a list, "get rows=2, name=a" means two rows and a first row with name a.
 
 Example rule: POST /api/bikes/{id}/rent takes days (whole number). If the bike is not free answer 409. Set free to false,
 create a rental with cost = days times daily, and return the rental.
-{"examples":[{"row":{"free":true,"daily":10},"related":[],"input":{"days":3},"status":200,"returns":{"cost":30},"after":{"free":false}},\
-{"row":{"free":false,"daily":10},"related":[],"input":{"days":3},"status":409,"returns":{},"after":{"free":false}}]}"""
+case 200
+  row free=true, daily=10
+  send days=3
+  get cost=30
+  then free=false
+case 409
+  row free=false, daily=10
+  send days=3
+  then free=false"""
 
 
-async def write_examples(model: Model, plan: BackendPlan, op: Operation, brief: list[str], ledger: Ledger) -> list[Example]:
+TEST_SHORT = "You write test cases for one rule of a backend: one where it succeeds and one for each error the rule names."
+
+
+def test_prompt(plan: BackendPlan, op: Operation, brief: list[str]) -> str:
+    return ("Tables:\n" + "\n".join(table_line(plan, e.name) for e in plan.entities)
+            + "\n\n" + "".join(f"{u}: {rule_text(plan.op(u), brief)}\n" for u in op.uses) + f"Rule: {rule_text(op, brief)}\n"
+            + (f"The record in the URL is a {op.entity}." if op.on == "one" else "There is no record in the URL, so use no row or then."))
+
+
+async def write_examples(model: Model, plan: BackendPlan, op: Operation, brief: list[str], ledger: Ledger, trained: bool = False) -> list[Example]:
     """Cases for one operation. Anything the plan or the rule contradicts is thrown out by code."""
     rule = rule_text(op, brief)
-    notes = "This is a function, not a URL. Its result is in returns as {\"value\": result}.\n" if op.kind == "helper" else ""
-    prompt = ("Tables:\n" + "\n".join(table_line(plan, e.name) for e in plan.entities)
-              + "\n\n" + "".join(f"{u}: {rule_text(plan.op(u), brief)}\n" for u in op.uses)
-              + f"Rule: {rule}\n{notes}" + (f"The record in the URL is a {op.entity}.\n" if op.on == "one" else "There is no record in the URL, so row is {}.\n"))
-    r = await model.ask(TEST_SYSTEM, prompt, max_tokens=900, schema=ExampleSet.model_json_schema())
+    r = await model.ask(TEST_SHORT if trained else TEST_SYSTEM, test_prompt(plan, op, brief), max_tokens=600)
     ledger.add("test", op.fn, model.name, r)
-    try:
-        raw = json.loads(r.text).get("examples", [])
-    except (json.JSONDecodeError, AttributeError):
-        return []
+    return [ex for ex in parse_cases(r.text) if sound(plan, op, ex, rule)]
+
+
+def parse_cases(text: str) -> list[Example]:
+    """Reads what it can. A case with a line that makes no sense is skipped, not guessed at."""
+    raw: list[dict | None] = []
+    for line in text.splitlines():
+        word, _, rest = line.strip().strip("`").partition(" ")
+        if word == "case":
+            raw.append({"status": int(rest), "related": []} if rest.strip().isdigit() else None)
+        elif not raw or raw[-1] is None or not word:
+            continue
+        elif word in ("row", "send", "get", "then"):
+            values = _pairs(rest)
+            raw[-1] = None if values is None else raw[-1] | {{"row": "row", "send": "input", "get": "returns", "then": "after"}[word]: values}
+        elif word == "with":
+            name, _, rest = rest.partition(" ")
+            values = _pairs(rest)
+            if values is None:
+                raw[-1] = None
+            else:
+                raw[-1]["related"].append({"entity": name, "values": values})
     out = []
     for x in raw:
+        with contextlib.suppress(ValidationError):
+            if x:
+                out.append(Example.model_validate(x))
+    return out[:5]
+
+
+def cases_text(cases: list[Example]) -> str:
+    """Cases in the format the tester writes."""
+    out = []
+    for x in cases:
+        out.append(f"case {x.status}")
+        lines = [("row", x.row), *((f"with {r.entity}", r.values) for r in x.related), ("send", x.input), ("get", x.returns), ("then", x.after)]
+        for word, values in lines:
+            if values or word.startswith("with "):
+                out.append(f"  {word} " + ", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v)}" for k, v in values.items()))
+    return "\n".join(x.rstrip() for x in out)
+
+
+def _pairs(text: str) -> dict | None:
+    out = {}
+    for part in filter(None, re.split(r",\s*(?=[a-z_][a-z0-9_]*=)", text.strip().rstrip(","))):
+        k, eq, v = part.partition("=")
+        if not eq or not re.fullmatch(r"[a-z_][a-z0-9_]*", k.strip()):
+            return None
+        v = v.strip()
         try:
-            ex = Example.model_validate(x)
-        except ValidationError:
-            continue
-        if sound(plan, op, ex, rule):
-            out.append(ex)
+            out[k.strip()] = json.loads(v)
+        except ValueError:
+            out[k.strip()] = None if v in ("None", "none") else v.strip("'\"")
     return out
 
 

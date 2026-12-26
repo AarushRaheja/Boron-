@@ -10,7 +10,7 @@ import random
 import time
 from pathlib import Path
 
-from slm.swarm.worker import SHORT_SYSTEM
+from slm.swarm.worker import SHORT_SYSTEM, SYSTEM
 from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_batch, target_tokens, total_steps
 
 
@@ -27,7 +27,7 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
     rows = []
     for x in data.read_text().splitlines():
         m = json.loads(x)["messages"]
-        rows.append(Row(SHORT_SYSTEM if short_prompt else m[0]["content"], m[1]["content"], m[2]["content"]))
+        rows.append(Row(SHORT_SYSTEM if short_prompt and m[0]["content"] == SYSTEM else m[0]["content"], m[1]["content"], m[2]["content"]))
     tok = AutoTokenizer.from_pretrained(base)
     eos = tok.convert_tokens_to_ids("<|im_end|>")
     pad = tok.pad_token_id if tok.pad_token_id is not None else eos

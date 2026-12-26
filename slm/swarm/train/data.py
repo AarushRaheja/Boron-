@@ -7,17 +7,20 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import random
+import re
 from pathlib import Path
 
-from slm.swarm.board import Board
-from slm.swarm.checks import BadExample, Dropped, Report, _check, call
+from slm.swarm.board import Board, rule_text
+from slm.swarm.checks import BadExample, Dropped, Report, _check, call, list_view, run_example
+from slm.swarm.manager import PLAN_SHORT, TEST_SHORT, cases_text, plan_prompt, plan_text, sound, test_prompt
 from slm.swarm.model import Model
 from slm.swarm.sandbox import AppBroken, Sandbox
 from slm.swarm.scaffold import project_files, q
-from slm.swarm.spec import Example
-from slm.swarm.train.tasks import Task, make
+from slm.swarm.spec import Example, Related, plural
+from slm.swarm.train.tasks import Task, make, make_project
 from slm.swarm.worker import SYSTEM, BadCode, extract, retry_prompt, task_prompt
 
 
@@ -42,7 +45,8 @@ async def settle(box: Sandbox, task: Task) -> list[Example] | None:
                 if op.on == "one":
                     row = await app.admin.fetchrow(f"SELECT * FROM {q(task.plan.entity(op.entity).table)} WHERE id = 1")
                     after = {f.name: _plain(row[f.name]) for f in task.plan.entity(op.entity).parsed()}
-                returns = {k: v for k, v in body.items() if k not in ("id", "created_at")} if status < 300 and isinstance(body, dict) else {}
+                shown = list_view(body) if isinstance(body, list) else body
+                returns = {k: v for k, v in shown.items() if k not in ("id", "created_at")} if status < 300 and isinstance(shown, dict) else {}
                 kept.append(ex.model_copy(update={"status": status, "returns": returns, "after": after}))
     except (AppBroken, Dropped):
         return None
@@ -68,6 +72,106 @@ def prompt(task: Task, level: str) -> str:
 def row(user: str, code: str, kind: str, seed: int) -> dict:
     return {"kind": kind, "seed": seed, "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user},
                                                     {"role": "assistant", "content": f"```python\n{code}\n```"}]}
+
+
+def _short_case(task: Task, rule: str, ex: Example) -> Example:
+    """Only what the rule talks about: a case with every column in it teaches the tester to pad."""
+    words = set(re.findall(r"\w+", rule))
+    op = task.plan.op(task.fn)
+    main = {k: v for k, v in ex.row.items() if k in words and v is not None or k == "status" and v in words}
+    links = {e.name for e in task.plan.entities}
+
+    def keep(entity: str, values: dict) -> dict:
+        ref = {f.name for f in task.plan.entity(entity).parsed() if f.type == "ref"}
+        return {k: v for k, v in values.items() if (k in words or v in words) and k not in ref or (k in ref and v != 1)}
+
+    needed = [r for r in ex.related if r.entity in words or plural(r.entity) in words]
+    changed = {k: v for k, v in ex.after.items() if ex.row.get(k) != v or (k in main and ex.status >= 300)}
+    returns = {k: v for k, v in ex.returns.items() if (k in words or k == "rows") and k not in links and not isinstance(v, (list, dict))}
+    return Example(row=main if op.on == "one" else {}, related=[Related(entity=r.entity, values=keep(r.entity, r.values)) for r in needed],
+                   input=ex.input, status=ex.status, returns=returns, after=dict(list(changed.items())[:3]))
+
+
+def _far(ex: Example) -> Example:
+    """A tester can't know today's date, so near dates move to years that stay past or future."""
+    today = datetime.date.today()
+
+    def move(v: object) -> object:
+        if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", v):
+            return v
+        d = datetime.date.fromisoformat(v)
+        return (d - datetime.timedelta(days=2191) if d < today else d + datetime.timedelta(days=21915) if d > today else d).isoformat()
+
+    def each(values: dict) -> dict:
+        return {k: move(v) for k, v in values.items()}
+
+    return ex.model_copy(update={"row": each(ex.row), "input": each(ex.input), "returns": each(ex.returns), "after": each(ex.after),
+                                 "related": [Related(entity=r.entity, values=each(r.values)) for r in ex.related]})
+
+
+async def _shrink(box: Sandbox, task: Task, cases: list[Example]) -> list[Example]:
+    """Drop every record and value that makes no difference to what the solution does. What is left passes on its own."""
+    op, out = task.plan.op(task.fn), []
+    try:
+        async with box.app(project_files(task.plan, task.gold)) as app:
+            headers, owner = await app.sign_up()
+
+            async def passes(ex: Example) -> bool:
+                try:
+                    return (await run_example(app, task.plan, op, ex, headers, owner)).ok
+                except BadExample:
+                    return False
+
+            for full in cases:
+                ex = _far(full)
+                if datetime.date.today().isoformat() in ex.model_dump_json() or not await passes(ex):
+                    continue
+                for i in reversed(range(len(ex.related))):
+                    less = ex.model_copy(update={"related": ex.related[:i] + ex.related[i + 1:]})
+                    if await passes(less):
+                        ex = less
+                for k in list(ex.row):
+                    less = ex.model_copy(update={"row": {a: b for a, b in ex.row.items() if a != k}})
+                    if k not in ex.after and k not in ex.returns and await passes(less):
+                        ex = less
+                if ex.status >= 300:
+                    ex = ex.model_copy(update={"after": {}, "returns": {}})
+                if ex not in out:
+                    out.append(ex)
+    except (AppBroken, Dropped):
+        return []
+    return out
+
+
+async def build_manager(out: Path, seeds: range, slots: int = 6) -> dict[str, int]:
+    """Training examples for the manager: brief to plan, and rule to test cases that the solution really passes."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    count = {"plan": 0, "test": 0, "unusable": 0}
+    gate = asyncio.Semaphore(slots * 2)
+    async with Sandbox(slots=slots) as box:
+        with out.open("w") as f:
+            def write(kind: str, system: str, user: str, answer: str, seed: int) -> None:
+                count[kind] += 1
+                f.write(json.dumps({"kind": kind, "seed": seed, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user},
+                                                                             {"role": "assistant", "content": answer}]}) + "\n")
+
+            async def one(seed: int) -> None:
+                async with gate:
+                    project = make_project(seed)
+                    write("plan", PLAN_SHORT, plan_prompt(project.brief), plan_text(project.plan), seed)
+                    task = make(seed)
+                    op, rule = task.plan.op(task.fn), rule_text(task.plan.op(task.fn), task.brief)
+                    cases = await settle(box, task)
+                    short = await _shrink(box, task, [_short_case(task, rule, x) for x in cases or []])
+                    short = [x for x in short if sound(task.plan, op, x, rule)]
+                    if not any(x.status < 300 and (x.returns or x.after) for x in short):
+                        count["unusable"] += 1
+                        return
+                    picked = [x for x in short if x.status < 300][:2] + [x for x in short if x.status >= 300]
+                    write("test", TEST_SHORT, test_prompt(task.plan, op, task.brief), cases_text(picked[:5]), seed)
+
+            await asyncio.gather(*[one(s) for s in seeds])
+    return count
 
 
 async def build(out: Path, seeds: range, model: Model | None = None, tries: int = 2, slots: int = 6) -> dict[str, int]:

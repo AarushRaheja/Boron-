@@ -184,8 +184,15 @@ async def call(app: App, plan: BackendPlan, op: Operation, ex: Example, headers:
     return r.status_code, body["value"] if op.kind == "helper" and r.status_code == 200 else body
 
 
+def list_view(rows: list) -> dict:
+    """How an example talks about a list: how many rows, and what is in the first one."""
+    return {**(rows[0] if rows and isinstance(rows[0], dict) else {}), "rows": len(rows)}
+
+
 async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, headers: dict, owner: int) -> Outcome:
     status, body = await call(app, plan, op, ex, headers, owner)
+    if isinstance(body, list) and ex.returns:
+        body = list_view(body)
     case = describe_case(op, ex)
     if status == 500 and isinstance(body, dict) and "crash" in body:
         return Outcome(False, f"With {case}: it crashed with {body['crash']}", "crash", crashed=True)
