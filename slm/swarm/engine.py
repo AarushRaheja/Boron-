@@ -55,7 +55,7 @@ class SwarmConfig:
     trained: bool = False  # the workers were trained for this, so they get the short instructions
     probe: int = COUNT  # made-up situations of each kind to run code on, 0 for none
     agree: int = 1  # how many workers must write code that behaves the same before it is kept
-    notes: bool = False  # workers first restate every condition of the rule as a comment
+    notes: bool = True  # workers first restate every condition of the rule as a comment
     judge: bool = False  # a worker settles what is left of a disagreement
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped

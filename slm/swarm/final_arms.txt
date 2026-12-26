@@ -1,0 +1,8 @@
+swarm level=board together=true drafts=3 width=1 repairs=3
+swarm level=board together=true width=1 repairs=3
+swarm level=board width=1 repairs=3
+swarm level=none width=1 repairs=3
+mono width=1 repairs=3
+mono width=4 repairs=3
+swarm level=board together=true drafts=3 width=1 repairs=3 plan=model tests=model
+swarm level=board together=true drafts=3 width=1 repairs=3 tests=model

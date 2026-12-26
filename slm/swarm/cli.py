@@ -19,7 +19,8 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
           manager: str = typer.Option("", help="Model that plans and writes the checks. Default: the worker."),
           manager_url: str = typer.Option("", help="Its server. Default: the workers' server."),
           bigger: str = typer.Option("", help="Model for what the workers can't solve."), bigger_url: str = "",
-          width: int = 4, level: str = "board", repairs: int = 1,
+          drafts: int = typer.Option(3, help="Drafts of the whole project, 0 to give every operation its own worker from the start."),
+          width: int = 1, level: str = "board", repairs: int = 3,
           trained: bool = typer.Option(False, help="The workers use a LoRA made by `slm swarm train`."),
           manager_trained: bool = typer.Option(False, help="So does the manager.")) -> None:
     """Turn a numbered brief into a running FastAPI and Postgres project."""
@@ -39,7 +40,8 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
         got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger, manager_trained) for o in plan.operations])
         cases = {o.fn: x for o, x in zip(plan.operations, got, strict=True)}
         async with Sandbox() as box:
-            cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False, trained=trained)
+            cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False, trained=trained,
+                              together=drafts > 0, drafts=max(drafts, 1))
             swarm = Swarm(w, box, cfg, bigger=b, ledger=ledger)
             res = await swarm.build(plan, lines, cases)
         for u in res.units.values():
