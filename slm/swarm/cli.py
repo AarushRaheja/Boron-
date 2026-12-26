@@ -81,17 +81,22 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
 
 
 @app.command()
-def report(files: list[Path]) -> None:
+def report(files: list[Path], why: bool = typer.Option(False, help="Also show every failed operation, its code, and where a plan differs."),
+           arm: str = typer.Option("", help="Only arms containing this text."), code: int = typer.Option(900, help="Characters of code to show.")) -> None:
     """One line per model and arm."""
-    from slm.swarm.bench.run import line
+    from slm.swarm.bench.run import failures, line
 
     groups: dict[tuple, list[dict]] = {}
     for f in files:
         for x in f.read_text().splitlines():
             r = json.loads(x)
+            if arm not in r["arm"]:
+                continue
             groups.setdefault((r["worker"], r["arm"]), []).append(r)
-    for (model, arm), rows in groups.items():
-        typer.echo(line(arm, model, rows))
+    for (model, name), rows in groups.items():
+        typer.echo(line(name, model, rows))
+        if why:
+            typer.echo("\n".join(x for r in rows for x in failures(r, code)))
 
 
 @app.command("train-data")

@@ -14,6 +14,8 @@ from pathlib import Path
 
 from slm.swarm.baselines import mono, raw
 from slm.swarm.bench.core import HOUSE_RULES, Brief, grade, reference_files
+from slm.swarm.bench.dev import DEV
+from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.checks import check
 from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import PlanFailed, make_plan, write_examples
@@ -137,3 +139,33 @@ def line(arm: str, model: str, rows: list[dict]) -> str:
     s = summary(rows)
     return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
             f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}")
+
+
+def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
+    out = []
+    mine = {e.name: {f.name: f for f in e.parsed()} for e in got.entities}
+    for e in want.entities:
+        a, b = {f.name: f for f in e.parsed()}, mine.get(e.name)
+        if b is None:
+            out.append(f"no table {e.name}")
+            continue
+        out += [f"{e.name}.{k}: {vars(b[k]) if k in b else 'missing'}, should be {vars(a[k]) if k in a else 'absent'}"
+                for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+    a, b = {o.fn: o for o in want.operations}, {o.fn: o for o in got.operations}
+    out += [f"{'missing' if k in a else 'extra'} operation {k}" for k in sorted(a.keys() ^ b.keys())]
+    out += [f"{k}.{q}: {getattr(b[k], q)}, should be {getattr(a[k], q)}" for k in sorted(a.keys() & b.keys())
+            for q in ("on", "kind", "inputs", "lines", "uses") if getattr(a[k], q) != getattr(b[k], q)]
+    return out
+
+
+def failures(row: dict, code: int = 900) -> list[str]:
+    """What went wrong in one project, for reading."""
+    out = [f"== {row['brief']} {row['broken'] or ''} {row.get('plan_failed', '')} {[k for k, v in row['base'].items() if v]}"]
+    if "plan" in row:
+        brief = next(b for b in DEV + HELDOUT if b.id == row["brief"])
+        out += [f"   plan: {x}" for x in plan_differences(brief.plan(), BackendPlan.model_validate(row["plan"]))]
+    for fn, bad in row["units"].items():
+        if bad:
+            seen = (row.get("visible") or {}).get(fn)
+            out += [f"-- {fn} ({'passed' if seen else 'failed'} its own checks): {bad}", str((row.get("code") or {}).get(fn))[:code]]
+    return out
