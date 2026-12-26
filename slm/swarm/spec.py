@@ -266,7 +266,3 @@ class Example(Strict):
     status: int = PField(description="200 when it succeeds, else the error status from the rule")
     returns: dict[str, Scalar] = PField(default={}, description="fields the answer must have")
     after: dict[str, Scalar] = PField(default={}, description="field values of the record after the call")
-
-
-class ExampleSet(Strict):
-    examples: list[Example] = PField(min_length=1, max_length=5)

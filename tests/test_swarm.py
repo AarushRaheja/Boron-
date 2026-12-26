@@ -14,7 +14,7 @@ from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import make_plan, missed_routes, parse_cases, plan_text, repair, sound, split_brief
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
-from slm.swarm.scaffold import project_files
+from slm.swarm.scaffold import TENANT_SQL, project_files
 from slm.swarm.spec import BackendPlan, Example, Field
 from slm.swarm.worker import BadCode, extract
 
@@ -82,6 +82,23 @@ def test_correct_code_is_kept_after_one_call_each(needs_sandbox):
             assert (await grade(box, SHOP, res.files)).works
             # pay waits for order_total, so two calls of 10 tokens are the longest chain
             assert res.critical_tokens == 20
+    run(go())
+
+
+def test_two_projects_can_create_the_shared_role_at_the_same_moment(needs_sandbox):
+    """Used to fail correct code: the slower project's schema stopped on a duplicate role."""
+    import asyncpg
+
+    async def go():
+        async with Sandbox() as box:
+            other = await asyncpg.connect(box.cluster.dsn())
+            async with other.transaction():
+                await other.execute("CREATE ROLE app_tenant NOLOGIN")
+                slower = asyncio.create_task(box.admin.execute(TENANT_SQL))  # can't see the role yet, so it waits on it
+                await asyncio.sleep(0.5)
+                assert not slower.done()
+            await slower
+            await other.close()
     run(go())
 
 

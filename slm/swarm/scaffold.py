@@ -16,8 +16,12 @@ RUNTIME_FILES = ("app.py", "auth.py", "crud.py", "db.py", "errors.py", "validate
 OP_IMPORTS = ("import datetime\nimport math\nfrom datetime import date, timedelta\n\n"
               "from src.db import today\nfrom src.errors import Fail\n")
 
+# Roles belong to the whole server, so another project may be creating this one at the same moment.
 TENANT_SQL = """DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_tenant') THEN CREATE ROLE app_tenant NOLOGIN; END IF;
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_tenant') THEN CREATE ROLE app_tenant NOLOGIN; END IF;
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+  END;
   IF NOT pg_has_role(CURRENT_USER, 'app_tenant', 'MEMBER') THEN EXECUTE format('GRANT app_tenant TO %I', CURRENT_USER); END IF;
 END $$;
 """
