@@ -78,7 +78,7 @@ class Brief:
 
     def examples(self) -> dict[str, list[Example]]:
         plan = self.plan()
-        return {p.fn: o.ex for p, o in zip(plan.operations, self.ops, strict=True)}
+        return {p.fn: list(o.ex) for p, o in zip(plan.operations, self.ops, strict=True)}
 
     def gold(self) -> dict[str, str]:
         plan = self.plan()

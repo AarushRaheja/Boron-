@@ -95,7 +95,9 @@ def start(job, children):
 
 
 def alive(key, children):
-    return key in children and not os.waitpid(children[key], os.WNOHANG)[0]
+    if key in children and os.waitpid(children[key], os.WNOHANG)[0]:
+        del children[key]  # its number is free again, so it may be neither waited for nor killed after this
+    return key in children
 
 
 def stop(key, children):
