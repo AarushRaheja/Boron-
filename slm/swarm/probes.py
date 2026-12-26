@@ -71,6 +71,19 @@ def shape_miss(keys: list[str], body: object) -> str:
     return ""
 
 
+def id_as_text(plan: BackendPlan, body: object) -> str:
+    """An answer whose name is a number holds the id of a member, not the member's name."""
+    kinds: dict[str, set[str]] = {}
+    for e in plan.entities:
+        for f in e.parsed():
+            kinds.setdefault(f.name, set()).add(f.type)
+    for row in body if isinstance(body, list) else [body]:
+        for k, v in row.items() if isinstance(row, dict) else ():
+            if kinds.get(k) == {"text"} and isinstance(v, (int, float)):
+                return f"{k!r} must be text, the answer has a number there. A column that links to a record holds its id: get the record first"
+    return ""
+
+
 def _fresh(e: Entity) -> dict:
     """The columns only the system sets, as they are in a new record. A record has them all like this or all filled in: made-up mixtures,
     such as a match that was played but has no score, are states the app never gets into, and correct code may crash there."""

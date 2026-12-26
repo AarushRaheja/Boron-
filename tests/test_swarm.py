@@ -28,7 +28,7 @@ from slm.swarm.manager import (
     write_examples,
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
-from slm.swarm.probes import answer_keys, shape_miss, slips
+from slm.swarm.probes import answer_keys, id_as_text, shape_miss, slips
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
 from slm.swarm.spec import BackendPlan, Example, Field
@@ -338,6 +338,11 @@ def test_a_forgotten_change_and_a_double_insert_are_seen_in_the_code():
     assert slips(GYM, op, GYM_RULE, head + pay + add) == []
     assert "never writes price or credits" in slips(GYM, op, GYM_RULE, head + add)[0]
     assert "same row twice" in slips(GYM, op, GYM_RULE, head + pay + add + add.replace("await", "return await"))[0]
+
+
+def test_an_id_where_a_name_belongs_is_seen():
+    assert "must be text" in id_as_text(GYM, [{"name": "al"}, {"name": 3}])
+    assert not id_as_text(GYM, [{"name": None, "credits": 3}]) and not id_as_text(GYM, 4)
 
 
 @pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
