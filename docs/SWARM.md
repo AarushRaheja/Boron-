@@ -50,7 +50,8 @@ They don't chat. They leave finished work and errors on the board, and each prom
 
 The cases given, plus 24 probes (`probes.py`): situations made up from the plan, half of them random and half one small step away from a
 case. Nobody knows the right answer to a probe, but code may not crash on it, and if the rule says `{shop, spent}` the answer has to have
-those keys. Before probes, 157 of 242 wrong endpoints had passed every check the swarm had, and nothing ever tried to fix them.
+those keys. A name that comes back as a number is an id, and a change the rule asks for ("Take price from credits") that the code never
+writes is a mistake too. Before probes, 157 of 242 wrong endpoints had passed every check the swarm had, and nothing ever tried to fix them.
 
 `agree` and `judge` go further and compare what different workers' code does on the probes. They are off: see the results.
 
@@ -68,7 +69,11 @@ uv run slm swarm report out/swarm/results.jsonl --mean
 ```
 
 `--manager manager --manager-url ... --manager-trained` puts the trained small manager in front. A brief is one statement per line: what it
-is, each thing with its fields, and each rule. The corrections to a plan rely on that form.
+is, each thing with its fields, and each rule. The corrections to a plan rely on that form. Say which
+keys an answer has, as in `return {name, spent}`: with "return the names" the workers and the tests guess differently.
+
+`build` prints `ok`, `FAIL` or `ran` for each rule. `ran` means no usable test case was left, so read that one yourself.
+`python slm/swarm/examples/try_gym.py out/gym` uses the built gym over HTTP.
 
 ## Train it
 

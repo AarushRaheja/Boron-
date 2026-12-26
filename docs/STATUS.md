@@ -1,9 +1,13 @@
 # Status
 
-Last updated 2026-11-07, at the import into Minverva. Update this file in the PR that changes the
+Last updated 2026-12-26, with the backend swarm. Update this file in the PR that changes the
 picture.
 
 ## Works today
+
+- **Backend swarm** (`slm/swarm`, [how it works](SWARM.md), [results](results/2026-12-26-backend-swarm.md)): a short brief becomes a FastAPI and
+  Postgres backend. On held-out briefs an untrained 9B gets 56 of 63 endpoints and 12 of 18 apps when given the plan and test cases, against
+  51 and 9 for the same model as a single agent. From the brief alone, with the trained 1.5B manager: 47 of 63 and 8 of 18.
 
 - **Pipeline end to end, no model needed.** `uv run slm run --project 0` plans with the gold plan,
   dispatches 13 tasks over 5 dependency levels to oracle specialists, and the integrator passes every
@@ -17,6 +21,9 @@ picture.
   spend limit ($20.85 counted from 2026-11-01).
 
 ## Not done yet
+
+- **Swarm:** the tests a small model writes are the weakest link (12 of 18 apps with our cases, 8 with its own). Workers run untrained: training
+  on our answers made them worse on new briefs, and training on their own passing answers is built but untried.
 
 - **No trained specialists for the web-project task.** The repo's own checklist (README) still has
   data, adapters, manager SFT and results unchecked. L4 added a free-GPU training loop

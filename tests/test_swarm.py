@@ -337,6 +337,7 @@ def test_a_forgotten_change_and_a_double_insert_are_seen_in_the_code():
     pay = "    await db.update('members', member, credits=1)\n"
     assert slips(GYM, op, GYM_RULE, head + pay + add) == []
     assert "never writes price or credits" in slips(GYM, op, GYM_RULE, head + add)[0]
+    assert "is the id of a record" in slips(GYM, op, GYM_RULE, head + "    b = {}\n" + pay.replace("credits=1", "credits=b['member'] + 1") + add)[0]
     assert "same row twice" in slips(GYM, op, GYM_RULE, head + pay + add + add.replace("await", "return await"))[0]
 
 

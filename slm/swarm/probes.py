@@ -30,18 +30,24 @@ CHANGE = re.compile(r"(?:take\b.*\bfrom|set|add|give|subtract|deduct|increase|de
 
 
 def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
-    """What a changing operation leaves undone or does twice, read from its code. An example can only state what happens to the record in
+    """Arithmetic on an id, and what a changing operation leaves undone or does twice, read from its code. An example can only state what happens to the record in
     the URL, so a forgotten change to another record would go unseen."""
+    tree, kinds = ast.parse(code), {}
+    for e in plan.entities:
+        for f in e.parsed():
+            kinds.setdefault(f.name, set()).add(f.type)
+    for n in ast.walk(tree):
+        for x in (n.left, n.right) if isinstance(n, ast.BinOp) else ():
+            if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and kinds.get(x.slice.value) == {"ref"}:
+                return [f"{ast.unparse(x)} is the id of a record, not an amount: get the record and calculate with its column"]
     if op.method != "POST":
         return []
-    tree = ast.parse(code)
     calls = calls_in(tree, "insert") + calls_in(tree, "update")
     out = []
     if not any(k.arg is None for c in calls for k in c.keywords):
         written = {k.arg for c in calls for k in c.keywords}
-        fields = {f.name for e in plan.entities for f in e.parsed()}
         for part in re.split(r"[.;,]\s+|\s+and\s+|\s+then\s+", rule):
-            named = [w for w in dict.fromkeys(re.findall(r"\w+", part)) if w in fields]
+            named = [w for w in dict.fromkeys(re.findall(r"\w+", part)) if w in kinds]
             if CHANGE.match(part.strip()) and named and not written & set(named):
                 out.append(f'the rule says "{part.strip(" .")}", but the code never writes {" or ".join(named)}')
     for block in ast.walk(tree):
