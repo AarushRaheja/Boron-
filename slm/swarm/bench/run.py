@@ -1,0 +1,121 @@
+"""Run arms over the briefs and append one JSON line per project to a results file. Finished rows are skipped on a rerun.
+
+An arm is written as words: `swarm width=4 level=board repairs=1 seed=0`, `mono width=4`, `raw`, `reference`, `null`.
+`plan=model` lets the model plan from the brief alone, `tests=model` lets it write the cases, so nothing is given away.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import fields
+from pathlib import Path
+
+from slm.swarm.baselines import mono, raw
+from slm.swarm.bench.core import HOUSE_RULES, Brief, grade, reference_files
+from slm.swarm.engine import Swarm, SwarmConfig
+from slm.swarm.manager import PlanFailed, make_plan, write_examples
+from slm.swarm.model import Ledger, Model
+from slm.swarm.sandbox import Sandbox
+from slm.swarm.scaffold import project_files
+from slm.swarm.spec import BackendPlan
+
+KNOBS = {f.name: f.type for f in fields(SwarmConfig)}
+
+
+def parse_arm(text: str) -> tuple[str, SwarmConfig, dict[str, str]]:
+    kind, *rest = text.split()
+    cfg, extra = {}, {}
+    for item in rest:
+        k, v = item.split("=")
+        if k in KNOBS:
+            cfg[k] = {"int": int, "float": float, "bool": lambda x: x == "true"}.get(KNOBS[k], str)(v)
+        else:
+            extra[k] = v
+    if extra.get("tests") == "model":
+        cfg["trust_examples"] = False
+    return kind, SwarmConfig(**cfg), extra
+
+
+async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: Model, bigger: Model | None) -> dict:
+    kind, cfg, extra = parse_arm(arm)
+    lines, ledger, t0 = brief.lines(), Ledger(), time.time()
+    row = {"arm": arm, "brief": brief.id, "worker": worker.name, "manager": manager.name if "plan" in extra else None,
+           "bigger": bigger.name if bigger and extra.get("escalate") else None}
+    plan, examples, critical, visible = brief.plan(), brief.examples(), None, None
+    try:
+        if extra.get("plan") == "model":
+            plan = await make_plan(manager, lines, ledger)
+            row["plan"] = plan.model_dump()
+            critical = int(ledger.total("tok_out"))
+        if extra.get("tests") == "model":
+            got = await asyncio.gather(*[write_examples(manager, plan, o, lines, ledger) for o in plan.operations])
+            examples = {o.fn: ex for o, ex in zip(plan.operations, got, strict=True)}
+        elif extra.get("plan") == "model":
+            examples = {k: v for k, v in examples.items() if k in {o.fn for o in plan.operations}}
+        if kind == "swarm":
+            swarm = Swarm(worker, box, cfg, bigger=bigger if extra.get("escalate") else None, ledger=ledger)
+            res = await swarm.build(plan, lines, examples)
+            files, critical = res.files, (critical or 0) + res.critical_tokens
+            visible = {u.fn: u.ok for u in res.units.values()}
+            row["stages"] = {u.fn: u.stage for u in res.units.values()}
+            row["code"] = res.code
+        elif kind == "mono":
+            code = await mono(worker, box, cfg, plan, lines, examples, ledger)
+            files, row["code"] = project_files(plan, code), code
+        elif kind == "raw":
+            files = await raw(worker, box, cfg, plan, lines, examples, ledger, HOUSE_RULES)
+            row["code"] = files
+        else:
+            files = reference_files(brief) if kind == "reference" else project_files(plan, {})
+    except PlanFailed as e:
+        files, row["plan_failed"] = project_files(BackendPlan(name="empty", entities=brief.plan().entities, operations=[]), {}), str(e)
+    build_s = time.time() - t0
+    g = await grade(box, brief, files)
+    return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
+                  "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
+                  "critical_tok": critical, "model_s": round(ledger.total("seconds"), 1), "wall_s": round(build_s, 1),
+                  "by_role": _by_role(ledger)}
+
+
+def _by_role(ledger: Ledger) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for c in ledger.calls:
+        r = out.setdefault(f"{c.role}:{c.model}", [0, 0, 0])
+        r[0], r[1], r[2] = r[0] + 1, r[1] + c.tok_in, r[2] + c.tok_out
+    return out
+
+
+async def run(arms: list[str], briefs: list[Brief], out: Path, worker: Model, manager: Model | None = None,
+              bigger: Model | None = None, projects: int = 4) -> list[dict]:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
+    seen = {(r["arm"], r["brief"], r["worker"]) for r in rows}
+    gate = asyncio.Semaphore(projects)
+    async with Sandbox() as box:
+        async def one(arm: str, brief: Brief) -> None:
+            async with gate:
+                r = await run_one(arm, brief, box, worker, manager or worker, bigger)
+            rows.append(r)
+            with out.open("a") as f:
+                f.write(json.dumps(r, default=str) + "\n")
+
+        for arm in arms:  # one arm at a time, so narrow cells fill the cache that wide ones reuse
+            await asyncio.gather(*[one(arm, b) for b in briefs if (arm, b.id, worker.name) not in seen])
+            print(line(arm, worker.name, [r for r in rows if r["arm"] == arm and r["worker"] == worker.name]), flush=True)
+    return rows
+
+
+def summary(rows: list[dict]) -> dict:
+    units = [not v for r in rows for v in r["units"].values()]
+    n = len(rows) or 1
+    return {"projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
+            "tok_in": sum(r["tok_in"] for r in rows) / n, "tok_out": sum(r["tok_out"] for r in rows) / n,
+            "critical": sum(r["critical_tok"] or r["tok_out"] for r in rows) / n, "calls": sum(r["calls"] for r in rows) / n}
+
+
+def line(arm: str, model: str, rows: list[dict]) -> str:
+    s = summary(rows)
+    return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
+            f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}")

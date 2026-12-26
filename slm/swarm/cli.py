@@ -1,0 +1,90 @@
+"""`slm swarm`: build a backend from a brief, run the benchmark, summarise results."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import typer
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, help="Backends built by a swarm of small models.")
+URL = typer.Option("http://127.0.0.1:8080", help="OpenAI-compatible server (llama.cpp, vLLM, Ollama). SLM_SWARM_KEY is sent if set.")
+
+
+@app.command()
+def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Where to write the project."),
+          worker: str = typer.Option("worker", help="Model name of the workers."), url: str = URL,
+          manager: str = typer.Option("", help="Model that plans and writes the checks. Default: the worker."),
+          manager_url: str = typer.Option("", help="Its server. Default: the workers' server."),
+          bigger: str = typer.Option("", help="Model for what the workers can't solve."), bigger_url: str = "",
+          width: int = 4, level: str = "board", repairs: int = 1) -> None:
+    """Turn a numbered brief into a running FastAPI and Postgres project."""
+    from slm.swarm.engine import Swarm, SwarmConfig
+    from slm.swarm.manager import make_plan, split_brief, write_examples
+    from slm.swarm.model import Ledger, Model
+    from slm.swarm.sandbox import Sandbox
+    from slm.swarm.scaffold import write_project
+
+    async def go() -> bool:
+        lines, ledger = split_brief(brief.read_text()), Ledger()
+        w = Model(worker, url)
+        m = Model(manager or worker, manager_url or url) if manager or manager_url else w
+        b = Model(bigger, bigger_url or url) if bigger else None
+        plan = await make_plan(m, lines, ledger)
+        typer.echo(f"Plan: {len(plan.entities)} tables, {len(plan.operations)} operations")
+        got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger) for o in plan.operations])
+        cases = {o.fn: x for o, x in zip(plan.operations, got, strict=True)}
+        async with Sandbox() as box:
+            cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False)
+            swarm = Swarm(w, box, cfg, bigger=b, ledger=ledger)
+            res = await swarm.build(plan, lines, cases)
+        for u in res.units.values():
+            n = len(swarm.examples.get(u.fn, []))
+            typer.echo(f"  {'ok  ' if u.ok else 'FAIL'} {u.fn} ({u.stage}, {u.tries} tries, {n} checks)")
+            for f in u.facts[:2]:
+                typer.echo(f"       {f}")
+        write_project(res.files, out)
+        typer.echo(f"{len(ledger.calls)} calls, {ledger.total('tok_in'):.0f} tokens in, {ledger.total('tok_out'):.0f} out. Project: {out}")
+        return res.ok
+
+    raise typer.Exit(0 if asyncio.run(go()) else 1)
+
+
+@app.command()
+def bench(arm: list[str] = typer.Option(["swarm width=4 level=board repairs=1"], help="See slm/swarm/bench/run.py."),
+          worker: str = "worker", url: str = URL, manager: str = "", manager_url: str = "", bigger: str = "",
+          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, heldout, or names separated by commas."),
+          out: Path = Path("out/swarm/results.jsonl"), projects: int = 4, parallel: int = 8,
+          cache: Path = Path("out/swarm/cache")) -> None:
+    """Score arms with the hidden tests."""
+    from slm.swarm.bench.dev import DEV
+    from slm.swarm.bench.heldout import HELDOUT
+    from slm.swarm.bench.run import run
+    from slm.swarm.model import Model
+
+    names = briefs.split(",")
+    chosen = {"dev": DEV, "heldout": HELDOUT}.get(briefs) or [b for b in DEV + HELDOUT if b.id in names]
+
+    async def go() -> None:
+        def model(name: str, at: str) -> Model:
+            return Model(name, at or url, parallel=parallel, cache=cache)
+
+        await run(arm, chosen, out, model(worker, url), model(manager, manager_url) if manager else None,
+                  model(bigger, bigger_url) if bigger else None, projects)
+
+    asyncio.run(go())
+
+
+@app.command()
+def report(files: list[Path]) -> None:
+    """One line per model and arm."""
+    from slm.swarm.bench.run import line
+
+    groups: dict[tuple, list[dict]] = {}
+    for f in files:
+        for x in f.read_text().splitlines():
+            r = json.loads(x)
+            groups.setdefault((r["worker"], r["arm"]), []).append(r)
+    for (model, arm), rows in groups.items():
+        typer.echo(line(arm, model, rows))

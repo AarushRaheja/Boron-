@@ -1,0 +1,129 @@
+"""Data access. Each request gets one `Db`: one transaction, limited by Postgres to the signed-in user's rows.
+
+A row you hold keeps the values it was read with, so you can still see what they were after an update. When an operation
+returns a row, the client gets its current state: `return order` after `db.update("orders", order["id"], ...)` is right.
+"""
+
+import datetime
+from contextlib import asynccontextmanager
+
+import asyncpg
+
+from src.errors import Fail
+from src.schema import TABLES
+
+SYSTEM = {"id", "owner_id", "created_at"}
+
+
+class Row(dict):
+    __slots__ = ("key",)
+
+    def __missing__(self, name):
+        table = self.key[0]
+        near = [f'await db.find("{t}", {c}=row["id"])' for t, m in TABLES.items() for c, f in m["fields"].items()
+                if f.get("ref") == TABLES[table]["entity"]]
+        hint = f"; rows linked to it: {', '.join(near)}" if near else ""
+        raise LookupError(f"a row of {table} has no {name!r}, only id, {', '.join(TABLES[table]['fields'])}{hint}")
+
+
+class Db:
+    def __init__(self, conn, lock=True):
+        self._conn, self._lock = conn, " FOR UPDATE" if lock else ""
+        self._rows = {}
+
+    def _row(self, table, record):
+        if record is None:
+            return None
+        row = Row(record)
+        row.key = (table, record["id"])
+        self._rows[row.key] = record
+        return row
+
+    def current(self, answer):
+        """The answer with every row in it brought up to date."""
+        if isinstance(answer, Row):
+            return {**answer, **self._rows[answer.key]}
+        if isinstance(answer, dict):
+            return {k: self.current(v) for k, v in answer.items()}
+        if isinstance(answer, (list, tuple)):
+            return [self.current(x) for x in answer]
+        return answer
+
+    def _table(self, table):
+        if table not in TABLES:
+            raise LookupError(f"no table {table!r}; tables are {', '.join(TABLES)}")
+        return TABLES[table]["fields"]
+
+    def _columns(self, table, values):
+        fields = self._table(table)
+        for name in values:
+            if name not in fields and name not in SYSTEM:
+                raise LookupError(f"table {table} has no column {name!r}; columns are id, {', '.join(fields)}")
+        return fields
+
+    async def _check_refs(self, table, values):
+        for name, spec in self._table(table).items():
+            if "ref" in spec and values.get(name) is not None:
+                target = next(t for t, m in TABLES.items() if m["entity"] == spec["ref"])
+                if await self.get(target, values[name]) is None:
+                    raise Fail(422, f"{name} does not exist")
+
+    async def get(self, table, id):
+        """One row by id, or None. A request that may write locks the row until it ends."""
+        self._table(table)
+        return self._row(table, await self._conn.fetchrow(f'SELECT * FROM "{table}" WHERE id = $1{self._lock}', id))
+
+    async def find(self, table, **where):
+        """Every row whose columns equal the given values, oldest first."""
+        self._columns(table, where)
+        parts, args = [], []
+        for k, v in where.items():
+            if v is None:
+                parts.append(f'"{k}" IS NULL')
+            else:
+                args.append(v)
+                parts.append(f'"{k}" = ${len(args)}')
+        sql = f'SELECT * FROM "{table}"' + (" WHERE " + " AND ".join(parts) if parts else "") + " ORDER BY id"
+        return [self._row(table, r) for r in await self._conn.fetch(sql, *args)]
+
+    async def insert(self, table, **values):
+        self._columns(table, values)
+        await self._check_refs(table, values)
+        names = [f'"{n}"' for n in values]
+        cols = f"({', '.join(names)}) VALUES ({', '.join(f'${i + 1}' for i in range(len(names)))})" if names \
+            else "DEFAULT VALUES"
+        return self._row(table, await self._conn.fetchrow(f'INSERT INTO "{table}" {cols} RETURNING *', *values.values()))
+
+    async def update(self, table, id, **values):
+        """Change columns of one row and return the new row."""
+        self._columns(table, values)
+        await self._check_refs(table, values)
+        if not values:
+            return await self.get(table, id)
+        sets = ", ".join(f'"{k}" = ${i + 2}' for i, k in enumerate(values))
+        return self._row(table, await self._conn.fetchrow(f'UPDATE "{table}" SET {sets} WHERE id = $1 RETURNING *', id, *values.values()))
+
+    async def delete(self, table, id):
+        self._table(table)
+        await self._conn.execute(f'DELETE FROM "{table}" WHERE id = $1', id)
+
+    async def fetch(self, sql, *args):
+        """Rows from your own SELECT, with $1, $2 for values."""
+        return [dict(r) for r in await self._conn.fetch(sql, *args)]
+
+
+def today():
+    return datetime.date.today()
+
+
+@asynccontextmanager
+async def user_db(pool, user_id, lock=True):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT set_config('app.user_id', $1, true)", str(user_id))
+            await conn.execute("SET LOCAL ROLE app_tenant")  # row-level security applies from here on
+            yield Db(conn, lock)
+
+
+async def connect(dsn):
+    return await asyncpg.create_pool(dsn, min_size=1, max_size=8)
