@@ -22,7 +22,7 @@ from slm.swarm.sandbox import AppBroken, Sandbox
 from slm.swarm.scaffold import project_files, q
 from slm.swarm.spec import Example, Related, plural
 from slm.swarm.train.tasks import Task, make, make_project
-from slm.swarm.worker import SYSTEM, BadCode, extract, retry_prompt, task_prompt
+from slm.swarm.worker import SHORT_SYSTEM, SYSTEM, BadCode, extract, retry_prompt, task_prompt
 
 
 async def settle(box: Sandbox, task: Task) -> list[Example] | None:
@@ -178,8 +178,8 @@ async def build_manager(out: Path, seeds: range, slots: int = 6, check: int | No
 
 
 async def build(out: Path, seeds: range, model: Model | None = None, tries: int = 2, slots: int = 6,
-                check: int | None = None) -> dict[str, int]:
-    """Write the training file. `check` runs only that many rules, which is enough to collect the model's own failures as repair
+                check: int | None = None, trained: bool = False) -> dict[str, int]:
+    """Write the training file. `trained`: the model already has an adapter, so ask it with the short instructions. `check` runs only that many rules, which is enough to collect the model's own failures as repair
     examples; the rest are written straight from the generator, which takes seconds instead of an hour."""
     out.parent.mkdir(parents=True, exist_ok=True)
     count = {"write": 0, "repair": 0, "unusable": 0, "solved": 0, "attempts": 0}
@@ -197,7 +197,7 @@ async def build(out: Path, seeds: range, model: Model | None = None, tries: int 
                     base = prompt(task, random.Random(seed).choice(["contract", "board"]))
                     rows, gold, op = [row(base, task.gold[task.fn], "write", seed)], task.gold[task.fn], task.plan.op(task.fn)
                     for n in range(tries if model and run_it else 0):
-                        r = await model.ask(SYSTEM, base, seed=n, temperature=0.0 if n == 0 else 0.8)
+                        r = await model.ask(SHORT_SYSTEM if trained else SYSTEM, base, seed=n, temperature=0.0 if n == 0 else 0.8)
                         count["attempts"] += 1
                         code, rep = None, Report()
                         try:
