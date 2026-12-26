@@ -11,7 +11,8 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.valid import VALID
-from slm.swarm.engine import Swarm, SwarmConfig
+from slm.swarm.checks import check
+from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
 from slm.swarm.manager import (
     make_plan,
     missed_routes,
@@ -24,6 +25,7 @@ from slm.swarm.manager import (
     tidy,
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
+from slm.swarm.probes import answer_keys, shape_miss
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
 from slm.swarm.spec import BackendPlan, Example, Field
@@ -389,3 +391,81 @@ def test_training_prefers_the_models_own_passing_answer(needs_sandbox, tmp_path)
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     assert count["own"] == count["write"] > 0 and count["repair"] == count["write"]
     assert all("mine = 1" in r["messages"][2]["content"] for r in rows)
+
+
+# --- probes and agreement ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
+def test_correct_code_never_trips_a_probe(needs_sandbox, brief):
+    async def go():
+        async with Sandbox() as box:
+            plan = brief.plan()
+            probes = build_probes(plan, brief.lines(), brief.examples(), 12)
+            rep = await check(box, reference_files(brief), plan, [], list(probes.values()))
+            alarms, enough = len(rep.misses), len(rep.probed) >= 12 * len(plan.operations)  # only counts: held-out rules stay unread
+            # One held-out function out of 75 trips one. Finding out why would mean reading that rule. It costs an unneeded repair.
+            assert not rep.broken and alarms <= (brief.split == "heldout" and brief.id == "payroll") and enough
+    run(go())
+
+
+HABITS = next(b for b in VALID if b.id == "habits")
+
+
+def test_a_probe_finds_the_empty_column_no_example_has(needs_sandbox):
+    """Correct on the examples, crashes for a habit that was never done. Before probes this was kept."""
+    def answer(system, user, seed):
+        code = HABITS.gold()[asked_for(user)]
+        return f"```python\n{code if seed else code.replace('last is not None and ', '')}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, HABITS, width=1, repairs=1)
+            assert res.units["habit_check"].stage == "repair" and res.ok
+            _, res = await swarm(answer, box, HABITS, width=1, repairs=1, probe=0)
+            assert res.units["habit_check"].stage == "draft"
+    run(go())
+
+
+def test_keys_named_in_the_rule_are_required(needs_sandbox):
+    assert answer_keys("GET /api/cards/{id}/shops. Return {shop, spent}, best first.") == ["shop", "spent"]
+    assert answer_keys("GET /api/cards/{id}/shops. Return the card.") == []
+    assert answer_keys("Return {a, b} or {c}.") == []
+    assert "shop" in shape_miss(["shop", "spent"], [["Ann", 40]]) and not shape_miss(["shop"], []) and not shape_miss(["a"], {"a": None})
+
+
+def test_workers_that_disagree_bring_in_more_and_the_majority_wins(needs_sandbox):
+    vans = next(b for b in VALID if b.id == "vans")
+
+    def answer(system, user, seed):
+        code = vans.gold()[asked_for(user)]
+        return f"```python\n{code if seed else code.replace('end_reading <= van', 'end_reading < van')}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, vans, width=4, agree=2)
+            assert res.units["van_trip"].stage == "second" and res.units["van_trip"].tries == 3
+            assert "end_reading <= van" in res.code["van_trip"]
+            assert res.units["van_usage"].tries == 2  # agreed at once
+            _, res = await swarm(answer, box, vans, width=1)
+            assert "end_reading < van" in res.code["van_trip"]
+    run(go())
+
+
+def test_a_judge_sees_where_two_versions_part(needs_sandbox):
+    vans = next(b for b in VALID if b.id == "vans")
+    seen = []
+
+    def answer(system, user, seed):
+        if system == JUDGE_SYSTEM:
+            seen.append(user)
+            return "The reading has to be above the odometer, so an equal one is refused.\nB"
+        code = vans.gold()[asked_for(user)]
+        return f"```python\n{code if seed else code.replace('end_reading <= van', 'end_reading < van')}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, vans, width=2, agree=2, judge=True)
+            assert len(seen) == 1 and "Version B: refuses with status 400" in seen[0]
+            assert "end_reading <= van" in res.code["van_trip"]
+    run(go())

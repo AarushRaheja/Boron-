@@ -13,6 +13,7 @@ from typing import Any
 import asyncpg
 import httpx
 
+from slm.swarm.probes import answer_keys, shape_miss
 from slm.swarm.sandbox import App, AppBroken, Sandbox
 from slm.swarm.scaffold import q
 from slm.swarm.spec import BackendPlan, Example, Field, Operation
@@ -30,6 +31,8 @@ class Outcome:
 class Report:
     outcomes: list[Outcome] = field(default_factory=list)
     broken: str = ""  # why the app didn't start at all
+    misses: list[str] = field(default_factory=list)  # crashes and wrong shapes on probes
+    probed: list[str] = field(default_factory=list)  # what the code did on each probe
 
     @property
     def passed(self) -> int:
@@ -37,17 +40,17 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        return not self.broken and all(o.ok for o in self.outcomes)
+        return not self.broken and not self.misses and all(o.ok for o in self.outcomes)
 
     @property
     def crashes(self) -> int:
         return sum(o.crashed for o in self.outcomes)
 
     def facts(self) -> list[str]:
-        return [self.broken] if self.broken else [o.fact for o in self.outcomes if not o.ok]
+        return [self.broken] if self.broken else [o.fact for o in self.outcomes if not o.ok] + self.misses
 
     def behaviour(self) -> tuple[str, ...]:
-        return tuple(o.got for o in self.outcomes)
+        return (*(o.got for o in self.outcomes), *self.probed)
 
 
 def _to_db(f: Field, v: Any) -> Any:
@@ -218,20 +221,68 @@ async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, h
     return Outcome(True, "", got)
 
 
+@dataclass
+class Probe:
+    """One operation and the made-up situations to run it on."""
+
+    op: Operation
+    rule: str
+    cases: list[Example]
+
+
+async def _state(app: App, plan: BackendPlan) -> dict:
+    """Everything stored, without the columns no rule talks about."""
+    return {e.table: [{k: v for k, v in dict(r).items() if k not in ("owner_id", "created_at")}
+                      for r in await app.admin.fetch(f"SELECT * FROM {q(e.table)} ORDER BY id")] for e in plan.entities}
+
+
+def _plain(v: Any) -> Any:
+    """An answer without what differs from run to run."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items() if k != "created_at"}
+    if isinstance(v, list):
+        return [_plain(x) for x in v]
+    return round(v, 2) if isinstance(v, float) else v
+
+
+async def run_probe(app: App, plan: BackendPlan, probe: Probe, rep: Report, headers: dict, owner: int) -> None:
+    keys, bad = answer_keys(probe.rule), {}
+    for ex in probe.cases:
+        try:
+            status, body = await call(app, plan, probe.op, ex, headers, owner)
+        except BadExample:
+            rep.probed.append("skipped")
+            continue
+        why = ""
+        if status == 500:
+            why = f"it crashed with {body['crash']}" if isinstance(body, dict) and "crash" in body else ""
+        elif status < 300:
+            why = shape_miss(keys, body)
+        if why:  # one fact for each kind of trouble, told with the smallest situation that shows it
+            text = f"With {describe_case(probe.op, ex)}: {why}"
+            bad[why] = min(bad.get(why, text), text, key=len)
+        done = [status, _plain(body) if status < 300 else None]
+        if probe.op.kind != "query" and status < 300:
+            done.append(await _state(app, plan))
+        rep.probed.append(json.dumps(done, default=str, sort_keys=True))
+    rep.misses += sorted(bad.values(), key=len)[:2]
+
+
 async def check(box: Sandbox, files: dict[str, str], plan: BackendPlan,
-                cases: list[tuple[Operation, Example]]) -> Report:
+                cases: list[tuple[Operation, Example]], probes: list[Probe] | None = None) -> Report:
     """Start the project and run every case. Cases that can't be set up are skipped, not counted against the code.
     A dropped connection can be the machine's fault, so the run is repeated once before the code is blamed."""
     try:
-        return await _check(box, files, plan, cases)
+        return await _check(box, files, plan, cases, probes)
     except (Dropped, httpx.HTTPError):
         try:
-            return await _check(box, files, plan, cases)
+            return await _check(box, files, plan, cases, probes)
         except (Dropped, httpx.HTTPError) as e:
             return Report(broken=f"the server died while answering: {e}")
 
 
-async def _check(box: Sandbox, files: dict[str, str], plan: BackendPlan, cases: list[tuple[Operation, Example]]) -> Report:
+async def _check(box: Sandbox, files: dict[str, str], plan: BackendPlan, cases: list[tuple[Operation, Example]],
+                 probes: list[Probe] | None = None) -> Report:
     rep = Report()
     try:
         async with box.app(files) as app:
@@ -241,6 +292,8 @@ async def _check(box: Sandbox, files: dict[str, str], plan: BackendPlan, cases: 
                     rep.outcomes.append(await run_example(app, plan, op, ex, headers, owner))
                 except BadExample:
                     rep.outcomes.append(Outcome(True, "", "skipped"))
+            for p in probes or []:
+                await run_probe(app, plan, p, rep, headers, owner)
     except AppBroken as e:
         rep.broken = str(e)
     return rep

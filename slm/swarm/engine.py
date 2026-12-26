@@ -6,18 +6,25 @@ For every operation:
   2. otherwise more workers try independently, up to `width` in total, and the best result is kept
   3. if none passes, `repairs` rounds show a worker the best code and the facts from running it
   4. if that fails too and there is a bigger model, it gets one fresh try and one repair
+Checks are the given examples plus probes (probes.py): made-up situations where code may not crash or answer in the wrong shape.
+With `agree` = 2 or more, passing the checks is not enough: that many workers, each writing alone, must have code that does the same thing
+on every probe. While they differ more workers are asked, up to `width`. If they still differ the largest group wins, or with `judge` a
+worker is shown the one situation where the two largest groups part, what each does there, and says which one the rule means.
 Operations run at the same time unless one calls another. Passing code is never overwritten.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from slm.swarm.board import LEVELS, Board
-from slm.swarm.checks import Report, check
+from slm.swarm.board import LEVELS, Board, rule_text
+from slm.swarm.checks import Probe, Report, check, describe_case
 from slm.swarm.model import Ledger, Model, Reply
+from slm.swarm.probes import COUNT, make_probes
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
@@ -43,6 +50,9 @@ class SwarmConfig:
     temperature: float = 0.7
     max_tokens: int = 700
     trained: bool = False  # the workers were trained for this, so they get the short instructions
+    probe: int = COUNT  # made-up situations of each kind to run code on, 0 for none
+    agree: int = 1  # how many workers must write code that behaves the same before it is kept
+    judge: bool = False  # a worker settles what is left of a disagreement
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
 
@@ -65,7 +75,18 @@ class Candidate:
 
     def score(self) -> tuple:
         r = self.report
-        return (self.code is not None, not r.broken, r.passed, -r.crashes)
+        return (self.code is not None, not r.broken, r.passed, -r.crashes, -len(r.misses))
+
+
+def _told(probed: str) -> str:
+    """What code did on a probe, for reading."""
+    try:
+        status, body, *state = json.loads(probed)
+    except ValueError:
+        return probed
+    if status >= 300:
+        return f"refuses with status {status}"
+    return f"answers {json.dumps(body)[:500]}" + (f"; stored afterwards: {json.dumps(state[0])[:700]}" if state else "")
 
 
 @dataclass
@@ -100,6 +121,15 @@ REVIEW_SYSTEM = ("You review a teammate's Python function against its rule. Name
                  "sentences. If it is correct, answer: looks right.")
 
 
+JUDGE_SYSTEM = """Two programmers wrote code for the same rule and it behaves differently. You are given the rule, one situation and what each
+version does in it. Work out from the rule what should happen in one or two short sentences, then end with a line that says A or B."""
+
+
+def build_probes(plan: BackendPlan, brief: list[str], examples: dict[str, list[Example]], count: int) -> dict[str, Probe]:
+    return {op.fn: Probe(op, rule, make_probes(plan, op, rule, examples.get(op.fn, []), count)) for op in plan.operations
+            for rule in [rule_text(op, brief)]} if count else {}
+
+
 class Swarm:
     def __init__(self, worker: Model, box: Sandbox, cfg: SwarmConfig, *, bigger: Model | None = None,
                  ledger: Ledger | None = None):
@@ -109,6 +139,7 @@ class Swarm:
     async def build(self, plan: BackendPlan, brief: list[str], examples: dict[str, list[Example]]) -> SwarmResult:
         self.board = Board(plan)
         self.brief, self.examples = brief, {k: list(v) for k, v in examples.items()}
+        self.probes = build_probes(plan, brief, self.examples, self.cfg.probe)
         self.drafts, head = {}, 0
         if self.cfg.together:
             r = await self.worker.ask(SYSTEM, whole_prompt(plan, brief), seed=self.cfg.seed, max_tokens=self.cfg.max_tokens * len(plan.operations))
@@ -152,7 +183,44 @@ class Swarm:
             await self._round(op, tried, self.bigger, [("escalate", 0)])
             if not self._passing(tried):
                 await self._round(op, tried, self.bigger, [("escalate-repair", 0)], fix=self._best(tried))
+        if cfg.agree > 1 and self._passing(tried):
+            return await self._settle(op, tried)
         return self._best(tried)
+
+    async def _settle(self, op: Operation, tried: list[Candidate]) -> Candidate:
+        """Ask more workers until enough of those whose code passes also behave alike."""
+        cfg = self.cfg
+        while True:
+            groups = self._groups(tried)
+            asked = sum(c.stage in ("draft", "fan-out", "second") for c in tried)
+            more = min(cfg.agree - len(groups[0]), cfg.width - asked)
+            if more <= 0:
+                break
+            await self._round(op, tried, self.worker, [("second", 200 + asked + i) for i in range(more)])
+        if cfg.judge and len(groups) > 1 and len(groups[0]) < cfg.agree:
+            return await self._judge_between(op, groups[0][0], groups[1][0])
+        return groups[0][0]
+
+    @staticmethod
+    def _groups(tried: list[Candidate]) -> list[list[Candidate]]:
+        """Passing candidates that behave the same, largest group first, then in the order they came."""
+        groups: dict[tuple, list[Candidate]] = {}
+        for c in tried:
+            if c.ok:
+                groups.setdefault(c.report.behaviour(), []).append(c)
+        return sorted(groups.values(), key=lambda g: -len(g))
+
+    async def _judge_between(self, op: Operation, a: Candidate, b: Candidate) -> Candidate:
+        probe = self.probes.get(op.fn)
+        differ = [i for i, (x, y) in enumerate(zip(a.report.probed, b.report.probed, strict=False)) if x != y]
+        if not probe or not differ:
+            return a
+        i = min(differ, key=lambda i: len(describe_case(op, probe.cases[i])))
+        shown = f"Situation: {describe_case(op, probe.cases[i])}\n\nVersion A: {_told(a.report.probed[i])}\n\nVersion B: {_told(b.report.probed[i])}"
+        r = await self._ask(self.worker, "judge", op, f"Rule: {probe.rule}\n\n{shown}", 0, 0.0, system=JUDGE_SYSTEM, max_tokens=200)
+        self.clock[op.fn] += r.tok_out
+        said = re.findall(r"\b([AB])\b", r.text)
+        return b if said and said[-1] == "B" else a
 
     async def _round(self, op: Operation, tried: list[Candidate], model: Model, jobs: list[tuple[str, int]],
                      fix: Candidate | None = None) -> None:
@@ -196,7 +264,7 @@ class Swarm:
     async def _run(self, op: Operation, code: str, stage: str) -> Candidate:
         cases = [(op, ex) for ex in self.examples.get(op.fn, [])]
         files = project_files(self.board.plan, {**self.board.code, op.fn: code})
-        rep = await check(self.box, files, self.board.plan, cases)
+        rep = await check(self.box, files, self.board.plan, cases, [self.probes[op.fn]] if op.fn in self.probes else None)
         self.board.learn(rep.facts())
         return Candidate(code, rep, stage)
 

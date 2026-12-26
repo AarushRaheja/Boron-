@@ -1,0 +1,175 @@
+"""Situations made up from the plan alone, to run code on that no example covers.
+
+Nobody knows the right answer to a probe, so it can't say that code is right. It can say three other things without a model:
+  crash   no rule asks for a crash. Mostly an optional column that is empty.
+  shape   a rule that says {shop, spent} wants those keys, and the answer doesn't have them.
+  differ  two workers read the same rule and their code does different things here, so at least one of them is wrong.
+"""
+
+from __future__ import annotations
+
+import datetime
+import random
+import re
+import zlib
+
+from slm.swarm.spec import BackendPlan, Entity, Example, Field, Operation, Related
+
+COUNT = 12
+
+
+def answer_keys(rule: str) -> list[str]:
+    """The keys a rule names for its answer, as in `Return {done, days}`. Nothing when it names none or several sets."""
+    found = re.findall(r"(?<!/)\{\s*(\w+(?:\s*,\s*\w+)*)\s*\}", rule)
+    return [k.strip() for k in found[0].split(",")] if len(found) == 1 else []
+
+
+def shape_miss(keys: list[str], body: object) -> str:
+    """What is wrong with the shape of a successful answer, or nothing."""
+    rows = body if isinstance(body, list) else [body]
+    for row in rows if keys else []:
+        if not isinstance(row, dict):
+            what = "every item of the list" if isinstance(body, list) else "the answer"
+            return f"{what} must be a dict with the keys {', '.join(keys)}"
+        gone = [k for k in keys if k not in row]
+        if gone:
+            return f"the answer must have {', '.join(map(repr, gone))}, it has {', '.join(map(repr, row))}"
+    return ""
+
+
+def _fresh(e: Entity) -> dict:
+    """The columns only the system sets, as they are in a new record. A record has them all like this or all filled in: made-up mixtures,
+    such as a match that was played but has no score, are states the app never gets into, and correct code may crash there."""
+    return {f.name: f.default for f in e.parsed() if f.readonly and not f.required}
+
+
+def make_probes(plan: BackendPlan, op: Operation, rule: str, examples: list[Example] = (), count: int = COUNT) -> list[Example]:
+    """Half of them random, half one small step away from an example, which lands on the edges of the rule. The same for every worker and every run. Values come from a small pool, so that equal values, ties and limits that are
+    exactly reached happen often: that is where readings of a rule differ."""
+    r = random.Random(zlib.crc32(f"{op.fn}|{rule}".encode()))
+    numbers = sorted({int(n) for n in re.findall(r"(?<![\w-])\d{1,4}(?![\w-])", rule)})
+    near = [x for x in examples if x.status < 300 and (x.row or x.related or x.input)] or [x for x in examples if x.row or x.related or x.input]
+    steps = [y for x in near for y in _steps(plan, op, x)]
+    r.shuffle(steps)
+    return [_situation(plan, op, numbers, r, i) for i in range(count)] + steps[:count]
+
+
+def _steps(plan: BackendPlan, op: Operation, ex: Example) -> list[Example]:
+    """Every example that differs from this one in a single value, or has one of its records twice or not at all."""
+    def change(f: Field, old: object, others: list) -> list:
+        if f.type in ("int", "number") and isinstance(old, (int, float)):
+            new = [old - 1, old + 1, *others]
+        elif f.type == "bool":
+            new = [not old]
+        elif f.type == "enum":
+            new = [v for v in f.values]
+        elif f.type == "date" and isinstance(old, str):
+            day = datetime.date.fromisoformat(old)
+            new = [(day + datetime.timedelta(days=d)).isoformat() for d in (-1, 1)] + others
+        else:
+            new = []
+        if not f.required and not f.readonly and f.default is None:
+            new.append(None)
+        low, high = f.min if f.min is not None else 0, f.max if f.max is not None else 10**9
+        return [v for v in dict.fromkeys(new) if v != old and (isinstance(v, bool) or not isinstance(v, (int, float)) or low <= v <= high)]
+
+    def others(f: Field) -> list:
+        """Values of the same type anywhere in the example, so that two things that are compared become equal."""
+        rows = [(op.entity, ex.row)] + [(x.entity, x.values) for x in ex.related]
+        same = [v for name, row in rows for g in plan.entity(name).parsed() if g.type == f.type and (v := row.get(g.name)) is not None]
+        return same + [ex.input[g.name] for g in op.params() if g.type == f.type and ex.input.get(g.name) is not None]
+
+    def usable(entity: str, row: dict) -> list[Field]:
+        """The fields worth changing: those the example mentions, and the kinds whose other values can be guessed."""
+        fields = plan.entity(entity).parsed()
+        whole = all(f.name in row for f in fields if f.readonly and f.default is None)
+        return [f for f in fields if f.type != "ref" and (f.name in row or f.type in ("bool", "enum", "date")) and (whole or not f.readonly)]
+
+    def copy(**new: object) -> Example:
+        return Example.model_construct(**{"row": ex.row, "related": ex.related, "input": ex.input, "status": 200, "returns": {}, "after": {}} | new)
+
+    def linked(entity: str) -> bool:
+        """Something points at a record of this kind by its id. Records are numbered in order, so none can go."""
+        rows = [(op.entity, ex.row)] + [(x.entity, x.values) for x in ex.related]
+        return any(f.ref == entity and row.get(f.name) is not None for name, row in rows for f in plan.entity(name).parsed())
+
+    out = []
+    try:
+        if op.on == "one":
+            out.append(copy(row={**ex.row, **_fresh(plan.entity(op.entity))}))
+            for f in usable(op.entity, ex.row):
+                out += [copy(row={**ex.row, f.name: v}) for v in change(f, ex.row.get(f.name, f.default), others(f))]
+        for f in op.params():
+            if f.name in ex.input:
+                out += [copy(input={**ex.input, f.name: v}) for v in change(f, ex.input[f.name], others(f)) if v is not None or not f.required]
+        for i, x in enumerate(ex.related):
+            out.append(copy(related=[*ex.related, x]))
+            if not linked(x.entity):
+                out.append(copy(related=ex.related[:i] + ex.related[i + 1:]))
+            for f in usable(x.entity, x.values):
+                out += [copy(related=[*ex.related[:i], Related(entity=x.entity, values={**x.values, f.name: v}), *ex.related[i + 1:]])
+                        for v in change(f, x.values.get(f.name, f.default), others(f))]
+    except (KeyError, ValueError, StopIteration):  # an example a model wrote may not fit the plan
+        return out
+    return out
+
+
+def _situation(plan: BackendPlan, op: Operation, numbers: list[int], r: random.Random, i: int) -> Example:
+    today = datetime.date.today()
+    pool = [r.choice([0, 1, 2, 3]), r.choice([1, 4, 5, 7]), r.choice([10, 12, 20])] + [n + r.choice([-1, 0, 0, 1]) for n in numbers[:4]]
+    days = [today + datetime.timedelta(days=d) for d in r.sample([-400, -31, -8, -2, -1, 0, 1, 2, 8, 40], 4)]
+    words = r.sample(["ash", "birch", "cedar", "Elm"], 3)
+    empty = r.choice([0.1, 0.5])
+    size = {e.name: r.choice([1, 2, 3]) if e.name == op.entity else r.choice([0, 1, 2, 3, 4]) for e in plan.entities}
+    if i == 0:
+        size = {k: 1 for k in size}
+
+    def number(f: Field) -> int:
+        v = r.choice(pool)
+        v = max(v, f.min) if f.min is not None else max(v, 0)
+        return min(v, f.max) if f.max is not None else v
+
+    def value(f: Field, n: int) -> object:
+        if f.type == "text":
+            return f"{r.choice(words)} {n}" if f.unique else r.choice(words)
+        if f.type == "enum":
+            return r.choice(f.values)
+        if f.type == "bool":
+            return r.random() < 0.5
+        if f.type == "date":
+            return r.choice(days).isoformat()
+        return number(f)
+
+    def row(e: Entity, n: int) -> dict:
+        nothing = any(f.readonly and f.ref and not (n - 1 if f.ref == e.name else size[f.ref]) for f in e.parsed())
+        out, fresh = {}, _fresh(e) if r.random() < 0.4 or nothing else {}
+        for f in e.parsed():
+            if f.name in fresh:
+                out[f.name] = fresh[f.name]
+                continue
+            must = f.required or f.default is not None or f.readonly
+            if f.type == "ref":
+                have = n - 1 if f.ref == e.name else size[f.ref]
+                if have > 0 and (must or r.random() > empty):
+                    out[f.name] = r.randint(1, have)
+                elif not must:
+                    out[f.name] = None
+            else:
+                out[f.name] = value(f, n) if must or r.random() > empty else None
+        return out
+
+    rows = [(e.name, row(e, n)) for e in plan.entities for n in range(1, size[e.name] + 1)]
+    mine = {}
+    if op.on == "one":
+        first = next(k for k, (name, _) in enumerate(rows) if name == op.entity)
+        mine = rows.pop(first)[1]
+    given = {}
+    for f in op.params():
+        if f.ref:
+            given[f.name] = r.randint(1, max(size[f.ref], 1))
+        elif f.type == "int" and r.random() < (0.9 if f.name in size else 0.3):  # a plain number is often the id of something
+            given[f.name] = r.randint(1, max(size.get(f.name, size[op.entity]), 1))
+        elif f.required or r.random() > empty:
+            given[f.name] = value(f, 0)
+    return Example.model_construct(row=mine, related=[Related(entity=n, values=v) for n, v in rows], input=given, status=200,
+                                   returns={}, after={})

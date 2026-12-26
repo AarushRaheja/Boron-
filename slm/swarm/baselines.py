@@ -10,7 +10,7 @@ import asyncio
 import re
 
 from slm.swarm.checks import Report, check
-from slm.swarm.engine import Candidate, SwarmConfig
+from slm.swarm.engine import Candidate, SwarmConfig, build_probes
 from slm.swarm.model import Ledger, Model
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
@@ -36,11 +36,13 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
     base = whole_prompt(plan, brief)
     cases = [(op, ex) for op in plan.operations for ex in examples.get(op.fn, [])]
 
+    probes = list(build_probes(plan, brief, examples, cfg.probe).values())
+
     async def attempt(prompt: str, seed: int, temp: float) -> tuple[Candidate, dict[str, str]]:
         r = await model.ask(SYSTEM, prompt, seed=seed, temperature=temp, max_tokens=cfg.max_tokens * len(plan.operations))
         ledger.add("mono", "", model.name, r)
         code = extract_all(plan, r.text)
-        rep = await check(box, project_files(plan, code), plan, cases) if code else Report(broken="no usable function")
+        rep = await check(box, project_files(plan, code), plan, cases, probes) if code else Report(broken="no usable function")
         return Candidate("\n\n".join(code.values()) or None, rep, "mono"), code
 
     tried = [await attempt(base, cfg.seed, 0.0)]
