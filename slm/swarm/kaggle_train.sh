@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Trains a worker and a manager LoRA side by side on two T4s, then scores them. Needs kaggle.sh first, and the base model on :8000.
+#   nohup bash slm/swarm/kaggle_train.sh Qwen/Qwen2.5-Coder-1.5B-Instruct /kaggle/working/loras > /tmp/train.log 2>&1 &
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH
+unset PYTHONPATH
+base=$1 out=$2 train="/tmp/vllm/bin/python -m slm.swarm train $1"
+mkdir -p "$out"
+say() { echo "[$(date +%H:%M:%S)] $*"; }
+
+python -m slm.swarm train-data --rules 6000 --check 700 --model "$base" --url http://localhost:8000 --out "$out/write.jsonl"
+say "worker data ready"
+pkill -f "vllm serve"; sleep 15
+CUDA_VISIBLE_DEVICES=0 $train "$out/worker" --data "$out/write.jsonl" --minutes "${WORKER_MINUTES:-50}" > "$out/worker.log" 2>&1 & worker=$!
+(python -m slm.swarm train-data --manager --rules 3000 --check 1500 --out "$out/plan.jsonl" && say "manager data ready" &&
+  CUDA_VISIBLE_DEVICES=1 $train "$out/manager" --data "$out/plan.jsonl" --minutes "${MANAGER_MINUTES:-40}" > "$out/manager.log" 2>&1) & manager=$!
+wait $worker; tail -n 1 "$out/worker.log"; say "worker trained"
+wait $manager; tail -n 1 "$out/manager.log"; say "manager trained"
+
+/tmp/serve 0 8000 "$base" --enable-lora --max-lora-rank 32 --lora-modules "worker=$out/worker" "manager=$out/manager" || exit 1
+bench() { python -m slm.swarm bench "$@" --worker worker --manager manager --url http://localhost:8000 --manager-url http://localhost:8000 \
+  --parallel 32 --projects 8 --out "$out/dev.jsonl"; }
+bench --arm "swarm width=1 level=board repairs=0" --arm "swarm width=4 level=board repairs=1" --arm "swarm width=8 level=board repairs=1" --knobs trained=true
+bench --grid end-to-end --knobs "trained=true manager=trained"
+say "done"
