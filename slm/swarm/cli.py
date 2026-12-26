@@ -95,7 +95,8 @@ def report(files: list[Path]) -> None:
 
 
 @app.command("train-data")
-def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 2500, start: int = 0, tries: int = 2,
+def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 5000, start: int = 0, tries: int = 2,
+               check: int = typer.Option(-1, help="Run only the first N rules. Default: all."),
                manager: bool = typer.Option(False, help="Make plans and test cases, to train the manager, instead of code."),
                model: str = typer.Option("", help="The model to be trained: its real failures become repair examples."), url: str = URL) -> None:
     """Make practice rules with solutions that were run and checked."""
@@ -106,10 +107,10 @@ def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 2500, sta
         from slm.swarm.train.data import build_manager
 
         if manager:
-            typer.echo(json.dumps(await build_manager(out, range(start, start + rules))))
+            typer.echo(json.dumps(await build_manager(out, range(start, start + rules), check=None if check < 0 else check)))
             return
         m = Model(model, url, parallel=16) if model else None
-        typer.echo(json.dumps(await make_data(out, range(start, start + rules), m, tries)))
+        typer.echo(json.dumps(await make_data(out, range(start, start + rules), m, tries, check=None if check < 0 else check)))
 
     asyncio.run(go())
 

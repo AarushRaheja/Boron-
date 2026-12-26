@@ -346,8 +346,196 @@ def e_clear(w: World) -> None:
     w.do(f'for x in await db.find("{w.B}", {w.a}={w.a}["id"], state="{s}"):', f'    await db.delete("{w.B}", x["id"])')
 
 
-GUARDS = [g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
-EFFECTS = [e_status, e_status, e_flag, e_add, e_add, e_children, e_stock, e_stock, e_total, e_create, e_create, e_choose, e_oldest, e_reach,
+def g_two(w: World) -> None:
+    s = w.r.choice(w.st)
+    w.say(f"If the {w.a} is {w.flag} or its status is {s} answer 409.", f"A {w.a} that is {w.flag} or {s} answers 409.")
+    w.fail(f'{w.a}["{w.flag}"] or {w.a}["status"] == "{s}"', 409, f"{w.a} is {w.flag} or {s}")
+
+
+def g_belongs(w: World) -> None:
+    """An input that names a row of the parent's own."""
+    x = w.ask(f"{w.b} int required")
+    if not w.once("belongs"):
+        return
+    w.say(f"If the {w.b} does not exist or belongs to another {w.a} answer 404.", f"Answer 404 unless {x} is the id of a {w.b} of this {w.a}.")
+    w.do(f'the_{w.b} = await db.get("{w.B}", {x})')
+    w.fail(f'the_{w.b} is None or the_{w.b}["{w.a}"] != {w.a}["id"]', 404, f"no such {w.b} here")
+    if w.once("set:children") and w.r.random() < 0.8:
+        s = w.r.choice(w.bst)
+        w.say(f"Set that {w.b}'s state to {s}.", f"The {w.b} becomes {s}.")
+        w.do(f'await db.update("{w.B}", {x}, state="{s}")')
+
+
+def e_was(w: World) -> None:
+    """What happens depends on how the row was before."""
+    if not w.once("set:status") or not w.once("set:stock"):
+        return
+    s, t = w.r.sample(w.st, 2)
+    rows = w.children()
+    w.say(f"If it was {s}, put each {w.b}'s {w.qty} back into the {w.c}'s {w.stock}. Set status to {t}.",
+          f"Set status to {t}. A {w.a} that was {s} also gives the {w.qty} of its {w.B} back to each {w.c}'s {w.stock}.")
+    w.do(f'if {w.a}["status"] == "{s}":', f"    for x in {rows}:", f'        item = await db.get("{w.C}", x["{w.c}"])',
+         f'        await db.update("{w.C}", item["id"], {w.stock}=item["{w.stock}"] + x["{w.qty}"])',
+         f'await db.update("{w.A}", {w.a}["id"], status="{t}")')
+
+
+def e_spread(w: World) -> None:
+    """Take an amount from several rows in turn."""
+    if not w.once("set:children"):
+        return
+    n = w.ask(f"{w.qty} int required min 1")
+    big = w.r.random() < 0.5
+    w.say(f"If its {w.B} hold less than {n} {w.qty} in total answer 409. Take {n} from them, {'the largest' if big else 'the oldest'} first, "
+          f"until it is covered.")
+    w.fail(f'sum(x["{w.qty}"] for x in {w.children()}) < {n}', 409, f"not enough {w.qty}")
+    order = f'sorted({w.B}, key=lambda x: (-x["{w.qty}"], x["id"]))' if big else w.B
+    w.do(f"left = {n}", f"for x in {order}:", f'    part = min(left, x["{w.qty}"])', "    if part == 0:", "        continue",
+         f'    await db.update("{w.B}", x["id"], {w.qty}=x["{w.qty}"] - part)', "    left -= part")
+
+
+def e_when(w: World) -> None:
+    if not w.once("set:flag"):
+        return
+    n = w.ask("score int required min 0")
+    lim = w.r.choice([2, 3, 5, 10])
+    if w.once("set:num"):
+        w.say(f"Store the {n} in {w.num}. Set {w.flag} to true when it is {lim} or more and to false otherwise.")
+        w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}={n}, {w.flag}={n} >= {lim})')
+    else:
+        w.say(f"{w.flag} becomes true if {n} is above {lim}, else false.")
+        w.do(f'await db.update("{w.A}", {w.a}["id"], {w.flag}={n} > {lim})')
+
+
+# --- rules about a child row: its parent, its siblings, its item ---------------------
+
+
+def b_parent(w: World) -> str:
+    if w.once("parent"):
+        w.do(f'{w.a} = await db.get("{w.A}", {w.b}["{w.a}"])')
+    return w.a
+
+
+def b_item(w: World) -> str:
+    if w.once("item"):
+        w.do(f'{w.c} = await db.get("{w.C}", {w.b}["{w.c}"])')
+    return w.c
+
+
+def bg_state(w: World) -> None:
+    s = w.r.choice(w.bst)
+    if w.r.random() < 0.5:
+        w.say(f"If the {w.b} is already {s} answer 409.", f"If it is {s} answer 409.")
+        w.fail(f'{w.b}["state"] == "{s}"', 409, f"{w.b} is {s}")
+    else:
+        w.say(f"Only a {s} {w.b} is allowed, anything else is 409.", f"If it is not {s} answer 409.")
+        w.fail(f'{w.b}["state"] != "{s}"', 409, f"{w.b} is not {s}")
+
+
+def bg_parent(w: World) -> None:
+    if w.r.random() < 0.5:
+        w.say(f"If its {w.a} is {w.flag} answer 409.", f"When the {w.a} it belongs to is {w.flag} answer 409.")
+        w.fail(f'{b_parent(w)}["{w.flag}"]', 409, f"{w.a} is {w.flag}")
+    else:
+        s = w.r.choice(w.st)
+        w.say(f"If its {w.a} is not {s} answer 409.", f"The {w.a} of the {w.b} has to be {s}, otherwise answer 409.")
+        w.fail(f'{b_parent(w)}["status"] != "{s}"', 409, f"{w.a} is not {s}")
+
+
+def bg_item(w: World) -> None:
+    w.say(f"If the {w.c}'s {w.stock} is less than the {w.b}'s {w.qty} answer 409.")
+    w.fail(f'{b_item(w)}["{w.stock}"] < {w.b}["{w.qty}"]', 409, f"not enough {w.stock}")
+
+
+def bg_day(w: World) -> None:
+    w.say(f"If its {w.bdate} is today or earlier answer 409.", f"Answer 409 unless its {w.bdate} is after today.")
+    w.fail(f'{w.b}["{w.bdate}"] is None or {w.b}["{w.bdate}"] <= today()', 409, "too late")
+
+
+def be_state(w: World) -> None:
+    if not w.once("b:state"):
+        return
+    s = w.r.choice(w.bst)
+    w.say(f"Set state to {s}.", f"The {w.b} becomes {s}.")
+    w.do(f'await db.update("{w.B}", {w.b}["id"], state="{s}")')
+
+
+def be_next(w: World) -> None:
+    if not w.once("b:state"):
+        return
+    s, t, u = w.r.sample(w.bst, 3)
+    w.say(f"Set state to {t}. If it was {s}, the oldest {u} {w.b} of the same {w.a} becomes {s}.",
+          f"The {w.b} becomes {t}. When it was {s} before, the {u} {w.b} with the lowest id in that {w.a} takes over as {s}.")
+    w.do(f'await db.update("{w.B}", {w.b}["id"], state="{t}")', f'if {w.b}["state"] == "{s}":',
+         f'    line = await db.find("{w.B}", {w.a}={w.b}["{w.a}"], state="{u}")', "    if line:",
+         f'        await db.update("{w.B}", line[0]["id"], state="{s}")')
+
+
+def be_count(w: World) -> None:
+    if not w.once("a:num"):
+        return
+    up = w.r.random() < 0.6
+    w.say(f"{'Add' if up else 'Take'} its {w.qty} {'to' if up else 'off'} the {w.a}'s {w.num}{'' if up else ', never below 0'}.")
+    a = b_parent(w)
+    now = f'{a}["{w.num}"] + {w.b}["{w.qty}"]' if up else f'max(0, {a}["{w.num}"] - {w.b}["{w.qty}"])'
+    w.do(f'await db.update("{w.A}", {a}["id"], {w.num}={now})')
+
+
+def be_item(w: World) -> None:
+    if not w.once("c:stock"):
+        return
+    w.say(f"Give its {w.qty} back to the {w.c}'s {w.stock}.", f"Raise the {w.stock} of its {w.c} by the {w.qty}.")
+    c = b_item(w)
+    w.do(f'await db.update("{w.C}", {c}["id"], {w.stock}={c}["{w.stock}"] + {w.b}["{w.qty}"])')
+
+
+def be_store(w: World) -> None:
+    if not w.once("b:qty"):
+        return
+    n = w.ask(f"{w.qty} int required min 0")
+    w.say(f"Store the {n}.", f"Set its {w.qty} to the one given.")
+    w.do(f'await db.update("{w.B}", {w.b}["id"], {w.qty}={n})')
+
+
+def be_all(w: World) -> None:
+    if not w.once("b:state") or not w.once("a:status"):
+        return
+    s, t = w.r.choice(w.bst), w.r.choice(w.st)
+    w.say(f"Set state to {s}. When every {w.b} of its {w.a} is {s}, that {w.a}'s status becomes {t}.")
+    w.do(f'await db.update("{w.B}", {w.b}["id"], state="{s}")', f'group = await db.find("{w.B}", {w.a}={w.b}["{w.a}"])',
+         f'if all(x["state"] == "{s}" for x in group):', f'    await db.update("{w.A}", {w.b}["{w.a}"], status="{t}")')
+
+
+def bq_details(w: World) -> None:
+    w.say(f"Return {w.a} (its {w.a}'s {w.name}), {w.c} (its {w.c}'s {w.cname}) and total ({w.qty} times the {w.c}'s {w.price}).")
+    a, c = b_parent(w), b_item(w)
+    w.do(f'return {{"{w.a}": {a}["{w.name}"], "{w.c}": {c}["{w.cname}"], "total": {w.b}["{w.qty}"] * {c}["{w.price}"]}}')
+
+
+def bq_place(w: World) -> None:
+    s = w.r.choice(w.bst)
+    w.say(f"Return ahead: how many {s} {w.B} of the same {w.a} have a lower id than this one.")
+    w.do(f'group = await db.find("{w.B}", {w.a}={w.b}["{w.a}"], state="{s}")', f'return {{"ahead": len([x for x in group if x["id"] < {w.b}["id"]])}}')
+
+
+B_GUARDS = [bg_state, bg_state, bg_parent, bg_parent, bg_item, bg_day]
+B_EFFECTS = [be_state, be_next, be_next, be_count, be_item, be_store, be_all]
+
+
+def child(w: World) -> None:
+    for g in w.r.sample(B_GUARDS, w.r.choice([0, 1, 1, 2])):
+        g(w)
+    for e in w.r.sample(B_EFFECTS, w.r.choice([1, 2, 2, 3])):
+        e(w)
+    if w.r.random() < 0.2:
+        w.say(f"Return the {w.a} it belongs to.")
+        w.do(f"return {b_parent(w)}")
+    else:
+        w.say(f"Return the {w.b}.", f"Answer with the {w.b}.")
+        w.do(f"return {w.b}")
+
+
+GUARDS = [g_two, g_belongs, g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
+EFFECTS = [e_was, e_was, e_spread, e_when, e_status, e_status, e_flag, e_add, e_add, e_children, e_stock, e_stock, e_total, e_create, e_create, e_choose, e_oldest, e_reach,
            e_move, e_today, e_clear]
 
 
@@ -459,8 +647,31 @@ def qa_find(w: World) -> None:
     w.do(f'rows = [x for x in await db.find("{w.A}") if {t}.lower() in x["{w.name}"].lower()]', f'return sorted(rows, key=lambda x: x["{w.name}"])')
 
 
-ONE = [q_states, q_sum, q_average, q_list, q_join, q_join, q_biggest]
-ALL = [qa_over, qa_each, qa_each, qa_top, qa_late, qa_totals, qa_find]
+def q_most(w: World) -> None:
+    """A winner that only counts when nobody ties with it."""
+    w.say(f"Return {w.c}: the id of the {w.c} that appears in the most of its {w.B}. It is null when there are no {w.B} or two {w.C} are tied.")
+    w.do("counts = {}", f"for x in {w.children()}:", f'    counts[x["{w.c}"]] = counts.get(x["{w.c}"], 0) + 1', "best = max(counts.values(), default=0)",
+         "leaders = [k for k, v in counts.items() if v == best]", f'return {{"{w.c}": leaders[0] if len(leaders) == 1 else None}}')
+
+
+def q_percent(w: World) -> None:
+    s = w.r.choice(w.bst)
+    w.say(f"Return percent: the {w.qty} of its {s} {w.B} as a whole percent of the {w.qty} of all its {w.B}, rounded down, 0 when that is nothing.")
+    w.do(f'every = sum(x["{w.qty}"] for x in {w.children()})', f'part = sum(x["{w.qty}"] for x in {w.B} if x["state"] == "{s}")',
+         'return {"percent": part * 100 // every if every else 0}')
+
+
+def qa_tally(w: World) -> None:
+    s = w.r.choice(w.bst)
+    w.say(f"Return one entry {{{w.a}, {w.name}, {s}}} per {w.flag} {w.a}: {w.a} is its id and {s} is how many {s} {w.B} it has. "
+          f"Most first, then by {w.name}.")
+    w.do("answer = []", f'for {w.a} in await db.find("{w.A}", {w.flag}=True):', f'    rows = await db.find("{w.B}", {w.a}={w.a}["id"], state="{s}")',
+         f'    answer.append({{"{w.a}": {w.a}["id"], "{w.name}": {w.a}["{w.name}"], "{s}": len(rows)}})',
+         f'return sorted(answer, key=lambda x: (-x["{s}"], x["{w.name}"]))')
+
+
+ONE = [q_most, q_percent, q_states, q_sum, q_average, q_list, q_join, q_join, q_biggest]
+ALL = [qa_tally, qa_tally, qa_over, qa_each, qa_each, qa_top, qa_late, qa_totals, qa_find]
 
 
 # --- shared calculations -------------------------------------------------------------
@@ -497,7 +708,22 @@ def h_days(w: World) -> None:
     w.do(f'if {w.a}["{w.date}"] is None:', "    return 0", f'return max(0, (today() - {w.a}["{w.date}"]).days)')
 
 
-HELPERS = [h_total, h_total, h_tier, h_free, h_days]
+def h_percent(w: World) -> None:
+    s = w.r.choice(w.bst)
+    w.say(f"Returns how much of the {w.a} is {s} as a whole percent: {w.qty} of its {s} {w.B} divided by {w.qty} of all of them, rounded down. "
+          f"Without any it is 0.")
+    w.do(f'every = sum(x["{w.qty}"] for x in {w.children()})', "if every == 0:", "    return 0",
+         f'return sum(x["{w.qty}"] for x in {w.B} if x["state"] == "{s}") * 100 // every')
+
+
+def h_clear(w: World) -> None:
+    s = w.r.choice(w.bst)
+    d = w.ask("day date required")
+    w.say(f"Returns true when the {w.a} has no {s} {w.b} with {w.bdate} on that day, false otherwise.")
+    w.do(f'return not any(x["state"] == "{s}" and x["{w.bdate}"] == {d} for x in {w.children()})')
+
+
+HELPERS = [h_percent, h_clear, h_total, h_total, h_tier, h_free, h_days]
 
 
 # --- whole tasks ------------------------------------------------------------------------
@@ -551,15 +777,30 @@ def _helper(w: World, ops: list[Operation], brief: list[str], gold: dict[str, st
 def _operation(w: World, ops: list[Operation], brief: list[str], gold: dict[str, str], helper: Operation | None) -> Operation:
     r = w.r
     _fresh(w)
-    kind = r.choices(["action", "one", "all"], [6, 2, 2])[0]
+    kind = r.choices(["action", "one", "all", "child"], [6, 2, 2, 3])[0]
+    if kind == "child":
+        ask = r.random() < 0.2
+        r.choice([bq_details, bq_place])(w) if ask else child(w)
+        ops.append(_op(w, r.choice([x for x in (NOUNS if ask else VERBS) if x not in {o.name for o in ops}]), "query" if ask else "action", "one",
+                       brief, gold, [], w.b))
+        return ops[-1]
     if kind == "action":
         if helper and r.random() < 0.85:
             for g in r.sample(GUARDS[:9], r.choice([0, 1, 2])):
                 g(w)
             args = "".join(f", {w.ask(x)}" for x in helper.inputs)
-            w.once("set:num")
-            w.say(f"Set {w.num} to {helper.name}.", f"{w.num} becomes what {helper.name} returns.")
-            w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}=await {helper.name}(db, {w.a}{args}))')
+            call = f"await {helper.name}(db, {w.a}{args})"
+            if "Returns true" in brief[-1] or "Returns true" in brief[helper.lines[0] - 1]:
+                w.say(f"If {helper.name} says no answer 409.", f"When {helper.name} is false answer 409.")
+                w.fail(f"not {call}", 409, "not possible")
+            elif r.random() < 0.3:
+                n = r.choice([1, 2, 5, 50])
+                w.say(f"If {helper.name} is below {n} answer 409.", f"Answer 409 when {helper.name} is less than {n}.")
+                w.fail(f"{call} < {n}", 409, "too low")
+            else:
+                w.once("set:num")
+                w.say(f"Set {w.num} to {helper.name}.", f"{w.num} becomes what {helper.name} returns.")
+                w.do(f'await db.update("{w.A}", {w.a}["id"], {w.num}={call})')
             w.uses = [helper.name]
         action(w)
         words, k, on = VERBS, "action", "one"
@@ -575,8 +816,8 @@ def _entity_lines(w: World) -> list[str]:
     return [f"{e.name.replace('_', ' ').capitalize()}: " + "; ".join(_english(f) for f in e.fields) + "." for e in w.entities]
 
 
-def _op(w: World, name: str, kind: str, on: str, brief: list[str], gold: dict[str, str], uses: list[str]) -> Operation:
-    op = Operation(name=name, kind=kind, entity=w.a, on=on, inputs=w.inputs, lines=[len(brief) + 1], uses=uses)
+def _op(w: World, name: str, kind: str, on: str, brief: list[str], gold: dict[str, str], uses: list[str], entity: str = "") -> Operation:
+    op = Operation(name=name, kind=kind, entity=entity or w.a, on=on, inputs=w.inputs, lines=[len(brief) + 1], uses=uses)
     path = op.path()
     head = f"{'GET' if kind == 'query' else 'POST'} {path}" if path else f"Shared calculation {name}"
     takes = f" takes {'; '.join(_english(f) for f in w.inputs)}." if w.inputs else "."
@@ -598,17 +839,20 @@ def _cases(w: World, r: random.Random, op: Operation, n: int = 16) -> list[Examp
             return {w.name: r.choice(["Alma", "alder", "Birch", "cedar mal"]), w.num: r.choice([0, 1, 2, 5, 9]), w.cap: r.choice([0, 1, 2, 3, 10]),
                     w.flag: r.random() < 0.5, "status": r.choice(w.st), w.date: r.choice([None, day(), day()])}
 
+        def kid() -> dict:
+            return {w.a: 1, w.c: r.choice([1, 2]), w.qty: r.choice([0, 1, 2, 4]), "state": r.choice(w.bst), w.bdate: day()}
+
         kids = r.choice([0, 1, 2, 3])
         related = [Related(entity=w.c, values={w.cname: x, w.price: r.choice([1, 3, 10, 30]), w.stock: r.choice([0, 1, 2, 5, 9]), w.cflag: r.random() < 0.75})
                    for x in ("first", "second")]
-        related += [Related(entity=w.a, values=parent()) for _ in range(r.choice([0, 1, 2]))]
-        first = 1
-        related += [Related(entity=w.b, values={w.a: first, w.c: r.choice([1, 2]), w.qty: r.choice([0, 1, 2, 4]), "state": r.choice(w.bst), w.bdate: day()})
-                    for _ in range(kids)]
+        related += [Related(entity=w.a, values=parent()) for _ in range(r.choice([0, 1, 2]) + (op.entity == w.b))]
+        related += [Related(entity=w.b, values=kid()) for _ in range(kids)]
         values = {}
         for p in op.params():
             if p.name == w.c:
                 values[p.name] = r.choice([1, 1, 1, 2, 2, 7])
+            elif p.name == w.b:
+                values[p.name] = r.choice([1, 1, 2, 9])
             elif p.name == "target":
                 values[p.name] = r.choice([1, 2, 2, 2, 9])
             elif p.type == "date":
@@ -618,5 +862,5 @@ def _cases(w: World, r: random.Random, op: Operation, n: int = 16) -> list[Examp
             else:
                 values[p.name] = max(p.min or 0, r.choice([1, 1, 2, 3, 5, 12]))
         # a query over the whole table still needs a first row for the links to point at
-        out.append(Example(row=parent(), related=related, input=values, status=200))
+        out.append(Example(row=kid() if op.entity == w.b else parent(), related=related, input=values, status=200))
     return out
