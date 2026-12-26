@@ -212,6 +212,29 @@ def g_linked_full(w: World) -> None:
     w.fail(f'len({s}_rows) >= {c}["{w.most}"]', 409, f"{w.c} is full")
 
 
+def g_twice_state(w: World) -> None:
+    """Only some states count as a duplicate."""
+    w.other()
+    s, t = w.r.sample(w.bst, 2)
+    if w.r.random() < 0.5:
+        w.say(f"If that {w.c} already has a {w.b} on this {w.a} that is {s} or {t} answer 409.",
+              f"A {w.c} with a {s} or {t} {w.b} on the {w.a} can't get another: answer 409.")
+        w.do(f'same = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c})')
+        w.fail(f'any(x["state"] in ("{s}", "{t}") for x in same)', 409, f"{w.c} is already there")
+    else:
+        w.say(f"If that {w.c} already has a {w.b} on this {w.a} that isn't {s} answer 409.", f"Unless it is {s}, an earlier {w.b} of the {w.c} on this {w.a} answers 409.")
+        w.do(f'same = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c})')
+        w.fail(f'any(x["state"] != "{s}" for x in same)', 409, f"{w.c} is already there")
+
+
+def g_per_linked(w: World) -> None:
+    w.other()
+    w.say(f"One {w.c} can have at most {w.cap} {w.B} on this {w.a}; one more answers 409.",
+          f"If the {w.c} already has {w.cap} {w.B} on the {w.a} answer 409.")
+    w.do(f'mine = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}={w.c})')
+    w.fail(f'len(mine) >= {w.a}["{w.cap}"]', 409, f"{w.c} has reached the {w.cap}")
+
+
 def g_sum_full(w: World) -> None:
     n = w.ask(f"{w.qty} int required min 1")
     w.say(f"If the {w.qty} of all its {w.B} together plus {n} is more than its {w.cap} answer 409.",
@@ -673,7 +696,7 @@ def child(w: World) -> None:
         w.do(f"return {w.b}")
 
 
-GUARDS = [g_linked_full, g_linked_full, g_sum_full, g_span, g_two, g_belongs, g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
+GUARDS = [g_twice_state, g_twice_state, g_per_linked, g_linked_full, g_linked_full, g_sum_full, g_span, g_two, g_belongs, g_status, g_status, g_flag, g_amount, g_other, g_empty, g_full, g_twice, g_late, g_dates, g_overlap, g_unfinished]
 EFFECTS = [e_book, e_put, e_put, e_log, e_pick, e_pick, e_take, e_was, e_was, e_spread, e_when, e_status, e_status, e_flag, e_add, e_add, e_children, e_stock, e_stock, e_total, e_create, e_create, e_choose, e_oldest, e_reach,
            e_move, e_today, e_clear]
 
@@ -830,9 +853,14 @@ def q_spans(w: World) -> None:
 
 def q_groups(w: World) -> None:
     """One entry per linked row, zero included."""
-    w.say(f"For every {w.c}, in id order, return {w.c} (its id), {w.cname} and {w.B} (how many {w.B} of this {w.a} have it, 0 included).")
+    ranked = w.r.random() < 0.6
+    w.say(f"For every {w.c}{', most first and then by ' + w.cname + ',' if ranked else ', in id order,'} return {w.c} (its id), {w.cname} and {w.B} "
+          f"(how many {w.B} of this {w.a} have it, 0 included).",
+          f"Return one entry {{{w.c}, {w.cname}, {w.B}}} per {w.c}, also those without any: the id, the {w.cname} and the number of {w.B} it has on this {w.a}. "
+          + (f"Highest number first, ties by {w.cname}." if ranked else "Lowest id first."))
     w.do("answer = []", f'for item in await db.find("{w.C}"):', f'    rows = await db.find("{w.B}", {w.a}={w.a}["id"], {w.c}=item["id"])',
-         f'    answer.append({{"{w.c}": item["id"], "{w.cname}": item["{w.cname}"], "{w.B}": len(rows)}})', "return answer")
+         f'    answer.append({{"{w.c}": item["id"], "{w.cname}": item["{w.cname}"], "{w.B}": len(rows)}})',
+         f'return sorted(answer, key=lambda x: (-x["{w.B}"], x["{w.cname}"]))' if ranked else "return answer")
 
 
 def qa_linked(w: World) -> None:
