@@ -14,6 +14,7 @@ from pathlib import Path
 
 from slm.swarm.baselines import mono, raw
 from slm.swarm.bench.core import HOUSE_RULES, Brief, grade, reference_files
+from slm.swarm.checks import check
 from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import PlanFailed, make_plan, write_examples
 from slm.swarm.model import Ledger, Model
@@ -30,7 +31,8 @@ GRIDS = {
     "retry": [f"swarm width={w} level=board repairs={r} seed={s}" for s in _S for w, r in ((1, 0), (2, 0), (1, 1), (4, 0), (2, 2), (1, 3))],
     "alone": [f"{a} width={w} repairs=1 seed={s}" for s in _S for a in ("mono", "raw") for w in (1, 4)],
     # from the brief alone: the model plans and writes its own checks
-    "end-to-end": [f"swarm width=4 level=board repairs=1 plan=model tests={t} seed={s}" for s in _S for t in ("reference", "model")],
+    "end-to-end": [f"swarm width=4 level=board repairs=1 {x} seed={s}" for s in _S
+                   for x in ("plan=model", "tests=model", "plan=model tests=model")],
 }
 KNOBS = {f.name: f.type for f in fields(SwarmConfig)}
 
@@ -83,6 +85,9 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
     except PlanFailed as e:
         files, row["plan_failed"] = project_files(BackendPlan(name="empty", entities=brief.plan().entities, operations=[]), {}), str(e)
     build_s = time.time() - t0
+    if extra.get("tests") == "model" and "plan" not in extra:  # how many of the model's own cases does correct code pass?
+        rep = await check(box, reference_files(brief), plan, [(o, x) for o in plan.operations for x in examples[o.fn]])
+        row["cases"] = [sum(o.ok and o.got != "skipped" for o in rep.outcomes), len(rep.outcomes)]
     g = await grade(box, brief, files)
     return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
                   "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
