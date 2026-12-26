@@ -16,8 +16,8 @@ from slm.train.backprop import Row, _prompt_encoder, encode_rows, lr_at, pad_bat
 
 def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, lr: float = 2e-4, batch: int = 16, micro: int = 4,
           max_len: int = 2048, seed: int = 0, minutes: float = 0,
-          short_prompt: bool = True) -> dict:
-    """`minutes` stops early at that wall time, with the schedule stretched to end there."""
+          short_prompt: bool = True, four_bit: bool = False) -> dict:
+    """`minutes` stops early at that wall time, with the schedule stretched to end there. `four_bit` (QLoRA) fits a 7B on a T4."""
     import torch
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -36,7 +36,13 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
     print(f"{len(examples)} examples, {dropped} too long, average {sum(lengths) // len(lengths)} tokens, {steps} steps", flush=True)
 
     half = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
-    model = AutoModelForCausalLM.from_pretrained(base, dtype=half, attn_implementation="sdpa").to("cuda")
+    extra = {}
+    if four_bit:
+        from transformers import BitsAndBytesConfig
+
+        extra["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=half,
+                                                          bnb_4bit_use_double_quant=True)
+    model = AutoModelForCausalLM.from_pretrained(base, dtype=half, attn_implementation="sdpa", device_map={"": 0}, **extra)
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
@@ -79,6 +85,6 @@ def train(data: Path, base: str, out: Path, *, epochs: int = 2, rank: int = 32, 
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out))
     meta = {"base": base, "examples": len(examples), "dropped": dropped, "steps": step, "planned_steps": steps, "epochs": epochs, "rank": rank,
-            "lr": lr, "seconds": round(time.time() - t0), "loss": [round(sum(losses[:10]) / 10, 4), round(sum(losses[-10:]) / 10, 4)]}
+            "four_bit": four_bit, "lr": lr, "seconds": round(time.time() - t0), "loss": [round(sum(losses[:10]) / 10, 4), round(sum(losses[-10:]) / 10, 4)]}
     (out / "train_meta.json").write_text(json.dumps(meta, indent=2))
     return meta

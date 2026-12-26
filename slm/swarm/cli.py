@@ -118,8 +118,11 @@ def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 5000, sta
 @app.command("train")
 def train_cmd(base: str, out: Path, data: Path = Path("out/swarm/train.jsonl"), epochs: int = 2, rank: int = 32, lr: float = 2e-4,
               minutes: float = typer.Option(0, help="Stop at this wall time."),
-              short_prompt: bool = typer.Option(True, help="Train on the short instructions; run with trained=true then.")) -> None:
+              short_prompt: bool = typer.Option(True, help="Train on the short instructions; run with trained=true then."),
+              four_bit: bool = typer.Option(False, help="QLoRA: the base in 4 bits. Fits a 7B on a 16 GB GPU, needs bitsandbytes."),
+              micro: int = typer.Option(4, help="Examples per backward pass. Lower it if memory runs out.")) -> None:
     """Train a worker LoRA on one GPU. Needs torch, transformers and peft."""
     from slm.swarm.train.lora import train
 
-    typer.echo(json.dumps(train(data, base, out, epochs=epochs, rank=rank, lr=lr, minutes=minutes, short_prompt=short_prompt)))
+    typer.echo(json.dumps(train(data, base, out, epochs=epochs, rank=rank, lr=lr, minutes=minutes, short_prompt=short_prompt,
+                                four_bit=four_bit, micro=micro)))
