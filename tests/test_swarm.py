@@ -231,6 +231,15 @@ def test_unusable_replies_say_what_is_wrong(src, why):
         body(src)
 
 
+def test_a_schema_with_only_a_comment_is_the_apps_fault_not_a_crash(needs_sandbox):
+    async def go():
+        async with Sandbox() as box:
+            return await grade(box, SHOP, {"schema.sql": "-- nothing here", "src/__init__.py": "", "src/app.py": "import fastapi\napp = fastapi.FastAPI()"})
+
+    got = run(go())
+    assert not got.works and all(got.units.values())
+
+
 # --- the manager ---------------------------------------------------------------------
 
 

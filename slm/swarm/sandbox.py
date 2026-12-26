@@ -255,7 +255,7 @@ class Sandbox:
             app = None
             try:
                 try:
-                    await conn.execute(files.get("schema.sql", ""))
+                    await conn.execute(files.get("schema.sql", "") + "\n;SELECT 1")  # asyncpg crashes on a script without statements
                 except asyncpg.PostgresError as e:
                     raise AppBroken(f"schema.sql: {type(e).__name__}: {e}") from None
                 await self._ask({"start": key, "tree": str(tree), "sock": str(sock), "dsn": self.cluster.dsn(key)})

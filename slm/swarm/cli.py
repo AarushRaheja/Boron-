@@ -89,11 +89,13 @@ def report(files: list[Path], why: bool = typer.Option(False, help="Also show ev
     from slm.swarm.bench.run import failures, line
 
     groups: dict[tuple, list[dict]] = {}
+    seen = set()
     for f in files:
         for x in f.read_text().splitlines():
             r = json.loads(x)
-            if arm not in r["arm"]:
+            if arm not in r["arm"] or (key := (f, r["arm"], r["brief"], r["worker"])) in seen:
                 continue
+            seen.add(key)
             name = re.sub(r" seed=\d+", "", r["arm"]) if mean else r["arm"]
             groups.setdefault((r["worker"], name), []).append(r)
     for (model, name), rows in groups.items():

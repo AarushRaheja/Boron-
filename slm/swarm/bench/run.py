@@ -121,7 +121,7 @@ async def run(arms: list[str], briefs: list[Brief], out: Path, worker: Model, ma
             with out.open("a") as f:
                 f.write(json.dumps(r, default=str) + "\n")
 
-        for arm in arms:  # one arm at a time, so narrow cells fill the cache that wide ones reuse
+        for arm in dict.fromkeys(arms):  # one arm at a time, so narrow cells fill the cache that wide ones reuse
             await asyncio.gather(*[one(arm, b) for b in briefs if (arm, b.id, worker.name) not in seen])
             print(line(arm, worker.name, [r for r in rows if r["arm"] == arm and r["worker"] == worker.name]), flush=True)
     return rows
