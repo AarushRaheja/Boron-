@@ -1,0 +1,150 @@
+"""Reads what a brief states outright, without a model.
+
+A line such as `Order: total (whole number, starts as 0); customer (the id of a customer, required).` or
+`POST /api/orders/{id}/pay takes amount (whole number, required). ...` has one meaning, so code reads it: it costs nothing and is the same every
+time. A line in other words is left to the manager. Nothing is guessed: a line with one part that makes no sense is not read at all.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from slm.swarm.spec import FIELD_PATTERN, RESERVED, plural
+
+ROUTE = re.compile(r"\b(GET|POST) /api/(\w+)(/\{\w+\})?/(\w+)(?![\w/{])")
+THING = re.compile(r"([A-Z]\w*(?: \w+){0,2}): (?=[a-z]\w* \()")
+ITEM = re.compile(r"\s*([A-Za-z]\w*) \(([^()]*)\)")
+TYPES = [(r"(?:short |long )?(?:text|string)", "text"), (r"(?:whole number|integer|int)", "int"), (r"(?:decimal )?number|decimal", "number"),
+         (r"true or false|yes or no|boolean|bool", "bool"), (r"(?:a )?date", "date")]
+WORDS = {"yes": "true", "no": "false"}
+
+
+@dataclass
+class Read:
+    """What was found. `calls` are the operations with a route, `calcs` the shared calculations, whose thing the brief doesn't always name."""
+
+    things: dict[str, list[str]] = field(default_factory=dict)
+    calls: list[dict] = field(default_factory=list)
+    calcs: list[dict] = field(default_factory=list)
+    unread: list[int] = field(default_factory=list)  # numbers of the lines that were left over
+
+
+def read_field(name: str, about: str) -> str | None:
+    """`total`, `whole number, at least 0, starts as 0` -> `total int default 0 min 0`"""
+    first, *rest = [x.strip() for x in about.split(",")]
+    typ = next((t for pattern, t in TYPES if re.fullmatch(pattern, first, re.IGNORECASE)), None)
+    if m := re.fullmatch(r"(?:the )?id of (?:a|an|the) (\w+(?: \w+){0,2})", first):
+        typ = f"ref({m.group(1).lower().replace(' ', '_')})"
+    values = [m.group(1)] if (m := re.fullmatch(r"one of (\w+)", first)) else []
+    opts: dict[str, str] = {}
+    for x in rest:
+        if x in ("required", "readonly"):
+            opts[x] = x
+        elif x in ("optional", "may be empty"):
+            continue
+        elif x in ("set by the system", "read only"):
+            opts["readonly"] = "readonly"
+        elif re.fullmatch(r"unique(?: per user)?", x):
+            opts["unique"] = "unique"
+        elif m := re.fullmatch(r"(?:starts as|default) ([\w.-]+)", x):
+            opts["default"] = f"default {WORDS.get(m.group(1), m.group(1)) if typ == 'bool' else m.group(1)}"
+        elif m := re.fullmatch(r"at (least|most) (-?\d+)", x):
+            opts["min" if m.group(1) == "least" else "max"] = f"{'min' if m.group(1) == 'least' else 'max'} {m.group(2)}"
+        elif values and not opts and (m := re.fullmatch(r"(?:or )?(\w+)", x)):
+            values.append(m.group(1))
+        else:
+            return None
+    if values:
+        typ = f"enum({','.join(values)})"
+    line = " ".join([name, typ or "?", *opts.values()])
+    return line if typ and re.match(FIELD_PATTERN, line) else None
+
+
+def read_fields(text: str) -> tuple[list[str], str] | None:
+    """`a (text); b (date). The rest.` -> the fields and the rest, or None if one of them can't be read."""
+    out, at = [], 0
+    while m := ITEM.match(text, at):
+        line = read_field(m.group(1), m.group(2))
+        if line is None:
+            return None
+        out.append(line)
+        at = m.end()
+        if not (sep := re.compile(r"\s*(?:;|,|and\b)(?=\s+(?:and )?\w+ \()\s*(?:and\b)?").match(text, at)):
+            break
+        at = sep.end()
+    return (out, text[at:]) if out and re.match(r"\s*(?:\.|$)", text[at:]) else None
+
+
+def read_brief(brief: list[str]) -> Read:
+    got = Read()
+    for i, line in enumerate(brief, 1):
+        calc = re.match(r"Shared calculation (\w+)", line)
+        routes = list(ROUTE.finditer(line))
+        if calc or routes:
+            start = calc or routes[0]
+            if start.start() > 0 or len(routes) > 1:  # told in other words, or two routes in one line
+                got.unread.append(i)
+                continue
+            rest, inputs = line[start.end():], []
+            if m := re.match(r":? takes ", rest):
+                fields = read_fields(rest[m.end():])
+                if fields is None:
+                    got.unread.append(i)
+                    continue
+                inputs = fields[0]
+            elif not re.match(r"\s*(?:\.|$)", rest):
+                got.unread.append(i)
+                continue
+            if calc:
+                got.calcs.append({"name": calc.group(1), "kind": "helper", "inputs": inputs, "lines": [i]})
+            else:
+                method, things, one, name = start.groups()
+                got.calls.append({"name": name, "kind": "query" if method == "GET" else "action", "things": things, "on": "one" if one else "all",
+                                  "inputs": inputs, "lines": [i]})
+        elif m := THING.match(line):
+            fields = read_fields(line[m.end():])
+            if fields is None or any(f.split(" ")[0] in RESERVED for f in fields[0]):
+                got.unread.append(i)
+            else:
+                got.things[m.group(1).lower().replace(" ", "_")] = fields[0]
+        else:
+            got.unread.append(i)
+    return got
+
+
+def thing_of(calc: dict, brief: list[str], things: dict[str, list[str]]) -> str | None:
+    """The thing a shared calculation is about. "The price of the play" says it. Otherwise it is the only thing whose fields the rule uses,
+    and None when that isn't clear either."""
+    text = brief[calc["lines"][0] - 1]
+    at = {name: m.start() for name in things if (m := re.search(rf"\bthe {name.replace('_', ' ')}\b", text, re.IGNORECASE))}
+    if at:
+        return min(at, key=at.get)
+    words = set(re.findall(r"\w+", text)) - {f.split(" ")[0] for f in calc["inputs"]}
+    using = [name for name, fields in things.items() if words & {f.split(" ")[0] for f in fields if " ref(" not in f}]
+    return using[0] if len(using) == 1 else None
+
+
+def singular(name: str, things: list[str]) -> str:
+    """`raffles` where the table is `raffle`."""
+    return next((x for x in things if name not in things and plural(x) == name), name)
+
+
+def settle(got: Read, brief: list[str]) -> tuple[list[dict], bool]:
+    """The operations that are certain, and whether that is the whole brief. The title may say anything, as long as it names no route."""
+    names, ops, whole = list(got.things), [], True
+    for c in got.calls:
+        entity = singular(c["things"], names)
+        if entity in names:
+            ops.append({k: v for k, v in c.items() if k != "things"} | {"entity": entity})
+        else:
+            whole = False
+    for c in got.calcs:
+        entity = thing_of(c, brief, got.things) if len(got.things) else None
+        if entity:
+            ops.append(c | {"entity": entity, "on": "one"})
+        else:
+            whole = False
+    refs = {m for fields in got.things.values() for f in fields for m in re.findall(r"ref\((\w+)\)", f)}
+    title = bool(brief) and not re.search(r"/api/|Shared calculation", brief[0])
+    return ops, whole and bool(names) and refs <= set(names) and not set(got.unread) - ({1} if title else set())

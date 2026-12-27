@@ -14,13 +14,14 @@ from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.new import NEW, SAID
 from slm.swarm.baselines import mono
-from slm.swarm.bench.run import paired, plan_differences
+from slm.swarm.bench.run import _plain, paired, plan_differences
 from slm.swarm.bench.valid import VALID
 from slm.swarm.board import rule_text
 from slm.swarm.checks import check
 from slm.swarm.doubt import CHOOSE_SYSTEM, doubts
 from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
 from slm.swarm.manager import (
+    PlanFailed,
     make_plan,
     missed_routes,
     parse_cases,
@@ -34,6 +35,7 @@ from slm.swarm.manager import (
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.probes import answer_keys, id_as_text, one_answer, row_as_id, shape_miss, slips, stale, unanswered, wrong_record
+from slm.swarm.reader import read_field
 from slm.swarm.referee import SOLVE_SYSTEM
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -361,7 +363,7 @@ def test_a_project_may_have_its_own_users_and_sessions(needs_sandbox):
 
 def test_a_plan_survives_its_text_format():
     for b in DEV + VALID + HELDOUT + FRESH + NEW:
-        got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger()))
+        got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger(), read=False))
         assert got.entities == b.plan().entities, b.id
         assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
 
@@ -375,7 +377,7 @@ def test_a_skipped_table_is_asked_for_alone_and_a_flipped_route_is_fixed():
         prompts.append(user)
         return f"thing order\n  items int[] many\n{table}" if len(prompts) > 1 else good.replace(table, "").replace("ask product low_stock", "do product low_stock")
 
-    got = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
+    got = run(make_plan(scripted(answer), SHOP.lines(), Ledger(), read=False))
     assert {e.name for e in got.entities} == {e.name for e in SHOP.plan().entities}
     assert {(o.fn, o.kind) for o in got.operations} == {(o.fn, o.kind) for o in SHOP.plan().operations}
     assert len(prompts) == 2 and "2. Order item: " in prompts[1] and len(prompts[1].splitlines()) == 3
@@ -390,7 +392,7 @@ def test_the_plan_is_asked_for_again_with_the_exact_gap():
         prompts.append(user)
         return good if "had problems" in user else short
 
-    plan = run(make_plan(scripted(answer), SHOP.lines(), Ledger()))
+    plan = run(make_plan(scripted(answer), SHOP.lines(), Ledger(), read=False))
     assert {o.fn for o in plan.operations} == {o.fn for o in SHOP.plan().operations}
     assert len(prompts) == 2 and "asks for POST /api/orders/{id}/cancel, which no operation provides" in prompts[1]
 
@@ -725,3 +727,47 @@ def test_missed_counts_the_wrong_runs_of_each_arm():
 def test_a_brief_in_free_words_has_a_line_for_every_line_of_the_plan():
     for b, plain in zip(SAID, NEW, strict=True):
         assert len(b.lines()) == len(plain.lines()) and missed_routes(b.plan(), b.lines()) == [], b.id
+
+
+# --- reading the brief without a model ------------------------------------------------
+
+
+def nobody(system, user, seed):
+    raise AssertionError("no model is needed for this brief")
+
+
+def test_a_brief_in_the_usual_format_needs_no_model():
+    for b in DEV + VALID + HELDOUT + FRESH:
+        ledger = Ledger()
+        got = run(make_plan(scripted(nobody), b.lines(), ledger))
+        assert plan_differences(_plain(b.plan()), _plain(got)) == [] and not ledger.calls, b.id
+
+
+@pytest.mark.parametrize(("about", "line"), [
+    ("whole number, at least 0, starts as 0", "f int min 0 default 0"), ("one of a, b, c, required, starts as b", "f enum(a,b,c) required default b"),
+    ("the id of an order item, required", "f ref(order_item) required"), ("yes or no, starts as no", "f bool default false"),
+    ("text, whatever fits", None), ("a colour", None), ("whole number, about 5", None)])
+def test_a_field_is_read_or_left_alone(about, line):
+    assert read_field("f", about) == line
+
+
+def test_the_manager_is_asked_about_the_rest_and_code_keeps_what_it_read():
+    brief = ["A zoo.", "Keepers have a name.", "Cage: size (whole number, required); keeper (the id of a keeper).", "POST /api/cages/{id}/clean takes day (date, required). Return the cage."]
+    said = "thing keeper\n  name text required\nthing cage\n  size text\n  day date\n  day date\ndo cages clean one 4\n  day text"
+    got = run(make_plan(scripted(lambda *a: said), brief, Ledger()))
+    assert {e.name: e.fields for e in got.entities} == {"cage": ["size int required", "keeper ref(keeper)"], "keeper": ["name text required"]}
+    assert [(o.fn, o.inputs, o.lines) for o in got.operations] == [("cage_clean", ["day date required"], [4])]
+
+
+def test_a_plural_or_a_repeated_field_does_not_lose_the_plan():
+    said = "thing raffle\n  size int\n  size int required\nthing ticket\n  raffle ref(raffles)\ndo raffles sell one 3\n  count int\n  count int"
+    got = run(make_plan(scripted(lambda *a: said), ["A fair.", "Raffles and tickets.", "POST /api/raffles/{id}/sell takes a count."], Ledger()))
+    assert [e.fields for e in got.entities] == [["size int"], ["raffle ref(raffle)"]] and got.operations[0].fn == "raffle_sell"
+
+
+def test_another_model_plans_when_the_manager_can_not():
+    brief = ["A fair.", "Raffles have a size.", "POST /api/raffles/{id}/draw picks one."]
+    manager, backup = scripted(lambda *a: "sorry"), scripted(lambda *a: "thing raffle\n  size int\ndo raffle draw one 3")
+    assert run(make_plan(manager, brief, Ledger(), backup=backup)).operations[0].fn == "raffle_draw"
+    with pytest.raises(PlanFailed):
+        run(make_plan(manager, brief, Ledger()))

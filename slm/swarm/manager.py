@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
+from slm.swarm.reader import read_brief, settle, singular
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
@@ -82,7 +83,7 @@ def parse_plan(text: str, brief: list[str], lenient: bool = False) -> dict:
     things = [t for t in things if t["fields"]]
     if not things:
         raise ValueError("the plan has no things")
-    return {"name": brief[0][:60].strip(" .") or "backend", "entities": things, "operations": ops}
+    return {"name": _title(brief), "entities": things, "operations": ops}
 
 
 def plan_text(plan: BackendPlan) -> str:
@@ -148,30 +149,61 @@ async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, 
     return raw
 
 
-async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: int = 3, trained: bool = False) -> BackendPlan:
-    """Ask, check, and ask again with the exact problems. The best valid plan wins if none covers every route."""
-    prompt, system = plan_prompt(brief), PLAN_SHORT if trained else PLAN_SYSTEM
-    say, best, problems = prompt, None, "no answer"
-    for n in range(tries):
-        r = await model.ask(system, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
-        ledger.add("plan", "", model.name, r)
-        try:
-            raw = await add_missed(model, parse_plan(r.text, brief, lenient=n == tries - 1 and best is None), brief, ledger, system)
-            plan = tidy(BackendPlan.model_validate(repair(raw)), brief)
-            gaps = missed_routes(plan, brief)
-            if best is None or len(gaps) < best[0]:
-                best = (len(gaps), plan)
-            if not gaps:
-                return plan
-            problems = "; ".join(gaps[:4])
-        except ValidationError as e:
-            problems = "; ".join(x["msg"].removeprefix("Value error, ") for x in e.errors()[:3])
-        except ValueError as e:
-            problems = str(e)
-        say = f"{prompt}\n\nYour last plan had problems: {problems}\nLast plan:\n{r.text[:4000]}\n\nWrite the corrected plan."
+def with_read(raw: dict, brief: list[str]) -> dict:
+    """What code read in the brief wins over what the manager wrote about the same line or thing."""
+    got = read_brief(brief)
+    ops, _ = settle(got, brief)
+    raw["entities"] = [{"name": n, "fields": f} for n, f in got.things.items()] + [e for e in raw["entities"] if singular(e["name"], list(got.things)) not in got.things]
+    done = {o["lines"][0] for o in ops}
+    names = {o["name"] for o in ops if o["kind"] == "helper"}
+    raw["operations"] = ops + [o for o in raw["operations"] if not done & set(o["lines"]) and not (o["kind"] == "helper" and o["name"] in names)]
+    return raw
+
+
+async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: int = 3, trained: bool = False, backup: Model | None = None,
+                    read: bool = True) -> BackendPlan:
+    """Read what the brief states outright. If that is not all of it, ask the manager, check, and ask again with the exact problems. The best
+    valid plan wins if none covers every route. `backup` is asked when the manager leaves something out."""
+    if read:
+        ops, whole = settle(read_brief(brief), brief)
+        if whole:
+            with contextlib.suppress(ValidationError):
+                plan = tidy(BackendPlan.model_validate(repair(with_read({"name": _title(brief), "entities": [], "operations": []}, brief))), brief)
+                if not missed_routes(plan, brief):
+                    return plan
+    best, problems = None, "no answer"
+    for who, short in ((model, trained), *([(backup, False)] if backup and (trained or backup is not model) else [])):
+        prompt, system = plan_prompt(brief), PLAN_SHORT if short else PLAN_SYSTEM
+        say = prompt
+        for n in range(tries):
+            r = await who.ask(system, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
+            ledger.add("plan", "", who.name, r)
+            try:
+                raw = await add_missed(who, parse_plan(r.text, brief, lenient=n == tries - 1 and best is None), brief, ledger, system)
+                plan = tidy(BackendPlan.model_validate(repair(with_read(raw, brief) if read else raw)), brief)
+                gaps = missed_routes(plan, brief)
+                if best is None or len(gaps) < best[0]:
+                    best = (len(gaps), plan)
+                if not gaps:
+                    return plan
+                problems = "; ".join(gaps[:4])
+            except ValidationError as e:
+                problems = "; ".join(x["msg"].removeprefix("Value error, ") for x in e.errors()[:3])
+            except ValueError as e:
+                problems = str(e)
+            say = f"{prompt}\n\nYour last plan had problems: {problems}\nLast plan:\n{r.text[:4000]}\n\nWrite the corrected plan."
     if best is None:
         raise PlanFailed(problems)
     return best[1]
+
+
+def _title(brief: list[str]) -> str:
+    return brief[0][:60].strip(" .") or "backend"
+
+
+def _once(fields: list[str]) -> list[str]:
+    """The first line about each field: a field that is listed twice is one field."""
+    return list({f.split(" ")[0]: f for f in reversed(fields)}.values())[::-1]
 
 
 def repair(raw: dict) -> dict:
@@ -180,15 +212,19 @@ def repair(raw: dict) -> dict:
         # an empty default is no default, and a link can't have one the brief could mean
         e["fields"] = [re.sub(r" default (null|None|none)\b", "", f) for f in e.get("fields", [])]
         e["fields"] = [re.sub(r" default \S+", "", f) if " ref(" in f else f for f in e["fields"]]
-        e["fields"] = list(dict.fromkeys(f for f in e.get("fields", []) if f.split(" ")[0] not in ("id", "owner_id", "created_at")))
+        e["fields"] = _once([f for f in e.get("fields", []) if f.split(" ")[0] not in ("id", "owner_id", "created_at")])
+    names = [e.get("name", "") for e in raw.get("entities", [])]
+    for e in raw.get("entities", []):
+        e["fields"] = [re.sub(r"\bref\((\w+)\)", lambda m: f"ref({singular(m.group(1), names)})", f) for f in e["fields"]]
     helpers = {o.get("name") for o in raw.get("operations", []) if o.get("kind") == "helper"}
     for o in raw.get("operations", []):
+        o["entity"] = singular(o.get("entity", ""), names)
         o["uses"] = [u for u in dict.fromkeys(o.get("uses", [])) if u in helpers and u != o.get("name")]
         prefix = f"{o.get('entity')}_"
         if o.get("kind") != "helper" and o.get("name", "").startswith(prefix):
             o["name"] = o["name"][len(prefix):]
         # ref(x) as an input would reject a missing id with 422 before the rule can answer
-        o["inputs"] = [re.sub(r"ref\([a-z0-9_]+\)", "int", f) for f in o.get("inputs", []) if f.split(" ")[0] != "id"]
+        o["inputs"] = [re.sub(r"ref\([a-z0-9_]+\)", "int", f) for f in _once(o.get("inputs", [])) if f.split(" ")[0] != "id"]
     return raw
 
 

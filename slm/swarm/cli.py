@@ -36,7 +36,7 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
         w = Model(worker, url)
         m = Model(manager or worker, manager_url or url) if manager or manager_url else w
         b = Model(bigger, bigger_url or url) if bigger else None
-        plan = await make_plan(m, lines, ledger, trained=manager_trained)
+        plan = await make_plan(m, lines, ledger, trained=manager_trained, backup=w)
         typer.echo(f"Plan: {len(plan.entities)} tables, {len(plan.operations)} operations")
         got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger, manager_trained, w) for o in plan.operations if tests])
         cases = {o.fn: x for o, x in zip(plan.operations, got, strict=False)}
@@ -68,7 +68,7 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
           grid: list[str] = typer.Option([], help="A named set of arms: communication, retry, alone, end-to-end."),
           knobs: str = typer.Option("", help="Added to every arm, such as 'trained=true'."),
           worker: str = "worker", url: str = URL, manager: str = "", manager_url: str = "", bigger: str = "",
-          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, valid, heldout, fresh, new, said or names of briefs, separated by commas."),
+          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, valid, heldout, fresh, new, told, said or names of briefs, separated by commas."),
           out: Path = Path("out/swarm/results.jsonl"), projects: int = 4, parallel: int = 8,
           cache: Path = Path("out/swarm/cache")) -> None:
     """Score arms with the hidden tests."""
@@ -76,11 +76,12 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
     from slm.swarm.bench.fresh_more import FRESH
     from slm.swarm.bench.heldout import HELDOUT
     from slm.swarm.bench.new import NEW, SAID
+    from slm.swarm.bench.told import TOLD
     from slm.swarm.bench.run import GRIDS, run
     from slm.swarm.bench.valid import VALID
     from slm.swarm.model import Model
 
-    names, groups = briefs.split(","), {"dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID}
+    names, groups = briefs.split(","), {"dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD}
     chosen = [b for g, some in groups.items() for b in some if g in names or b.id in names]
 
     async def go() -> None:
@@ -91,6 +92,31 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
                   model(bigger, bigger_url) if bigger else None, projects)
 
     asyncio.run(go())
+
+
+@app.command()
+def plans(briefs: str = "told", manager: str = "manager", url: str = URL, trained: bool = True, read: bool = True, backup: str = "", backup_url: str = "",
+          show: bool = typer.Option(False, help="Print every plan that differs, which makes its brief a tuning brief.")) -> None:
+    """Score planning alone, without building anything."""
+    from slm.swarm.bench import run as bench_run
+    from slm.swarm.bench.dev import DEV
+    from slm.swarm.bench.fresh_more import FRESH
+    from slm.swarm.bench.heldout import HELDOUT
+    from slm.swarm.bench.new import NEW, SAID
+    from slm.swarm.bench.told import TOLD
+    from slm.swarm.bench.valid import VALID
+    from slm.swarm.model import Model
+
+    groups = {"old": DEV + VALID + HELDOUT + FRESH, "dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD}
+    chosen = [b for g in briefs.split(",") for b in groups[g]]
+    rows = asyncio.run(bench_run.plans(chosen, Model(manager, url, cache=None), trained, read, Model(backup, backup_url or url, cache=None) if backup else None))
+    exact, broken = sum(not r["broken"] and not r["differs"] for r in rows), sum(bool(r["broken"]) for r in rows)
+    lost = sum(any("missing operation" in d or "no table" in d for d in r["differs"]) for r in rows)
+    typer.echo(f"{briefs}: exact {exact}/{len(rows)}, no plan {broken}, a table or operation missing {lost}, tokens in {sum(r['tok_in'] for r in rows) / len(rows):.0f} "
+               f"out {sum(r['tok_out'] for r in rows) / len(rows):.0f}")
+    for r in rows if show else []:
+        if r["broken"] or r["differs"]:
+            typer.echo(f"== {r['brief']} {r['calls']} {r['broken']}\n" + "\n".join([*r["differs"], r.get("plan", "")]))
 
 
 @app.command()

@@ -20,14 +20,15 @@ from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.new import NEW, SAID
+from slm.swarm.bench.told import TOLD
 from slm.swarm.bench.valid import VALID
 from slm.swarm.checks import check
 from slm.swarm.engine import Swarm, SwarmConfig
-from slm.swarm.manager import PlanFailed, make_plan, write_examples
+from slm.swarm.manager import PlanFailed, make_plan, plan_text, write_examples
 from slm.swarm.model import Ledger, Model
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
-from slm.swarm.spec import BackendPlan
+from slm.swarm.spec import BackendPlan, Field
 
 _S = ("0", "1000", "2000")
 GRIDS = {
@@ -67,7 +68,8 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
     plan, examples, critical, visible, final = brief.plan(), brief.examples(), None, None, None
     try:
         if extra.get("plan") == "model":
-            plan = await make_plan(manager, lines, ledger, trained=extra.get("manager") == "trained")
+            plan = await make_plan(manager, lines, ledger, trained=extra.get("manager") == "trained", read=extra.get("read") != "false",
+                                   backup=worker if extra.get("backup") == "worker" else None)
             row["plan"] = plan.model_dump()
             critical = int(ledger.total("tok_out"))
         if extra.get("tests") == "model":
@@ -176,11 +178,38 @@ def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
     return out
 
 
+async def plans(briefs: list[Brief], manager: Model, trained: bool, read: bool, backup: Model | None) -> list[dict]:
+    """Planning alone: is every route served, by the right tables? `differs` leaves out bounds on fields the system sets, which change nothing."""
+    async def one(b: Brief) -> dict:
+        ledger, row = Ledger(), {"brief": b.id, "broken": "", "differs": []}
+        try:
+            got = await make_plan(manager, b.lines(), ledger, trained=trained, read=read, backup=backup)
+            row["differs"] = plan_differences(_plain(b.plan()), _plain(got))
+            row["plan"] = plan_text(got)
+        except PlanFailed as e:
+            row["broken"] = str(e)
+        return row | {"tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": [c.model for c in ledger.calls]}
+
+    return list(await asyncio.gather(*[one(b) for b in briefs]))
+
+
+def _plain(plan: BackendPlan) -> BackendPlan:
+    """Fields in one spelling, without bounds on what no client can send."""
+    def line(f: str) -> str:
+        x = Field.parse(f)
+        opts = [("required", x.required), ("unique", x.unique), ("readonly", x.readonly), (f"default {str(x.default).lower() if isinstance(x.default, bool) else x.default}", x.default is not None),
+                (f"min {x.min}", x.min is not None and not x.readonly), (f"max {x.max}", x.max is not None and not x.readonly)]
+        return " ".join([*f.split(" ")[:2], *(name for name, on in opts if on)])
+
+    return BackendPlan(name=plan.name, entities=[e.model_copy(update={"fields": [line(f) for f in e.fields]}) for e in plan.entities],
+                       operations=[o.model_copy(update={"inputs": [line(f) for f in o.inputs]}) for o in plan.operations])
+
+
 def failures(row: dict, code: int = 900) -> list[str]:
     """What went wrong in one project, for reading."""
     out = [f"== {row['brief']} {row['broken'] or ''} {row.get('plan_failed', '')} {[k for k, v in row['base'].items() if v]}"]
     if "plan" in row:
-        brief = next(b for b in DEV + VALID + HELDOUT + FRESH + NEW + SAID if b.id == row["brief"])
+        brief = next(b for b in DEV + VALID + HELDOUT + FRESH + NEW + SAID + TOLD if b.id == row["brief"])
         out += [f"   plan: {x}" for x in plan_differences(brief.plan(), BackendPlan.model_validate(row["plan"]))]
     out += [f"   wrong case: {x[:400]}" for x in row.get("cases_after_wrong", [])]
     for fn, bad in row["units"].items():
