@@ -791,3 +791,11 @@ def test_what_free_words_say_about_a_field_is_kept_even_if_the_model_forgets():
     assert [e.fields for e in got.entities] == [["size int min 1 required", "note text", "winner text readonly"],
                                                ["raffle ref(raffle) required", "paid bool default false readonly"]]
     assert {o.fn: o.inputs for o in got.operations} == {"ticket_pay": ["cents int min 1 required"], "raffle_chances": []}
+
+
+def test_free_words_give_the_link_a_model_forgot_and_no_field_they_never_mention():
+    brief = ["A blood bank.", "Donors have a name.", "Every bag comes from a donor and has the date it expires.", "POST /api/bags/issue is sent a count."]
+    said = "thing donor\n  name text\n  bag ref(bag)\nthing bag\n  expiry date\n  count int\ndo bag issue all 4\n  count int"
+    fields = lambda text: [e.fields for e in run(make_plan(scripted(lambda *a: text), brief, Ledger())).entities]
+    assert fields(said.replace("  bag ref(bag)\n", "")) == [["name text required"], ["expiry date required", "donor ref(donor) required"]]
+    assert fields(said)[1] == ["expiry date required"]  # not both ways: neither could be created first

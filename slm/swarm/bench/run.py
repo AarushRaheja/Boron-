@@ -63,12 +63,13 @@ def parse_arm(text: str) -> tuple[str, SwarmConfig, dict[str, str]]:
 async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: Model, bigger: Model | None) -> dict:
     kind, cfg, extra = parse_arm(arm)
     lines, ledger, t0 = brief.lines(), Ledger(), time.time()
-    row = {"arm": arm, "brief": brief.id, "worker": worker.name, "manager": manager.name if "plan" in extra else None,
+    row = {"arm": arm, "brief": brief.id, "worker": worker.name, "manager": (worker if extra.get("planner") == "worker" else manager).name if "plan" in extra else None,
            "bigger": bigger.name if bigger and extra.get("escalate") else None}
     plan, examples, critical, visible, final = brief.plan(), brief.examples(), None, None, None
     try:
         if extra.get("plan") == "model":
-            plan = await make_plan(manager, lines, ledger, trained=extra.get("manager") == "trained", read=extra.get("read") != "false",
+            own = extra.get("planner") == "worker"  # the workers' model plans too, so nothing else has to be served
+            plan = await make_plan(worker if own else manager, lines, ledger, trained=extra.get("manager") == "trained" and not own, read=extra.get("read") != "false",
                                    backup=worker if extra.get("backup") == "worker" else None)
             row["plan"] = plan.model_dump()
             critical = int(ledger.total("tok_out"))

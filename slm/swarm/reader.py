@@ -174,6 +174,16 @@ def line_of(thing: str, brief: list[str], lines: list[int]) -> str:
     return brief[min(at, key=at.get) - 1] if at else ""
 
 
+def named_in(line: str, field: str) -> bool:
+    """Whether a line speaks of a field at all: one that starts like a part of its name, so `expiry` is in "the date it expires"."""
+    return any(re.search(rf"\b{part[:4]}", line, re.IGNORECASE) for part in field.split("_") if len(part) > 2) or len(field) < 3
+
+
+def belongs_to(line: str, things: list[str]) -> list[str]:
+    """The things a line in other words says this one hangs on: "comes from a donor", "is for one bike"."""
+    return [x for x in things if re.search(rf"\b(?:for|from|to|of|at|on|by|in) (?:a|an|one|the|its) {x.replace('_', ' ')}\b", line, re.IGNORECASE)]
+
+
 def settle(got: Read, brief: list[str], known: tuple[str, ...] = ()) -> tuple[list[dict], bool]:
     """The operations that are certain, and whether that is the whole brief. The title may say anything, as long as it names no route.
     `known` are things that are told in other words, so somebody else had to name them."""

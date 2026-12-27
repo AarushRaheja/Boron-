@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.reader import line_of, named_by_routes, read_brief, settle, singular, told_field
+from slm.swarm.reader import belongs_to, line_of, named_by_routes, named_in, read_brief, settle, singular, told_field
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation, plural
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
@@ -172,7 +172,11 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         o["entity"] = new.get(o["entity"], o["entity"])
     for e in raw["entities"]:
         if line := line_of(e["name"], brief, got.unread):
-            e["fields"] = [_as_told(f, line) for f in e["fields"]]
+            fields = [f for f in e["fields"] if " ref(" in f or named_in(line, f.split(" ")[0])] or e["fields"]
+            others = [x["name"] for x in raw["entities"] if x is not e and f"ref({e['name']})" not in " ".join(x["fields"])] + list(got.things)
+            linked = " ".join(fields)
+            e["fields"] = [_as_told(f, line) for f in fields] + [
+                f"{x} ref({x}) required" for x in dict.fromkeys(belongs_to(line, others)) if f"ref({x})" not in linked and not re.search(rf"(?:^| ){x} ", linked)]
     ops, _ = settle(got, brief, tuple(e["name"] for e in raw["entities"]))
     raw["entities"] = [{"name": n, "fields": f} for n, f in got.things.items()] + [e for e in raw["entities"] if singular(e["name"], list(got.things)) not in got.things]
     done = {o["lines"][0] for o in ops}
