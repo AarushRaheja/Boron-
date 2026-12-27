@@ -762,7 +762,7 @@ def test_the_manager_is_asked_about_the_rest_and_code_keeps_what_it_read():
 def test_a_plural_or_a_repeated_field_does_not_lose_the_plan():
     said = "thing raffle\n  size int\n  size int required\nthing ticket\n  raffle ref(raffles)\ndo raffles sell one 3\n  count int\n  count int"
     got = run(make_plan(scripted(lambda *a: said), ["A fair.", "Raffles and tickets.", "POST /api/raffles/{id}/sell takes a count."], Ledger()))
-    assert [e.fields for e in got.entities] == [["size int"], ["raffle ref(raffle)"]] and got.operations[0].fn == "raffle_sell"
+    assert [e.fields for e in got.entities] == [["size int required"], ["raffle ref(raffle) required"]] and got.operations[0].fn == "raffle_sell"
 
 
 def test_another_model_plans_when_the_manager_can_not():
@@ -779,4 +779,15 @@ def test_routes_told_in_other_words_come_from_the_brief_and_only_their_inputs_fr
     said = "thing charging_station\n  name text\nthing charge\n  station ref(charging_station)\ndo charging_station start one 3\n  plate text\n  plugs int\nask charge active all 4"
     got = run(make_plan(scripted(lambda *a: said), brief, Ledger()))
     assert [e.name for e in got.entities] == ["station", "charge"] and got.entities[1].fields == ["station ref(station)"]
-    assert [(o.fn, o.on, o.inputs) for o in got.operations] == [("station_start", "one", ["plate text"]), ("station_busy", "all", [])]
+    assert [(o.fn, o.on, o.inputs) for o in got.operations] == [("station_start", "one", ["plate text required"]), ("station_busy", "all", [])]
+
+
+def test_what_free_words_say_about_a_field_is_kept_even_if_the_model_forgets():
+    brief = ["A raffle.", "Each raffle has a size. A note is optional. The system notes the winner.", "Whether a ticket was paid is up to the system. It is for a raffle.",
+             "POST /api/tickets/{id}/pay with the cents. List no tickets.", "GET /api/raffles/{id}/chances."]
+    said = ("thing raffle\n  size int min 1\n  note text\n  winner text required\nthing ticket\n  raffle ref(raffle)\n  paid bool default false\n"
+            "do ticket pay one 4\n  cents int min 1\n  ticket int\n  tickets int")
+    got = run(make_plan(scripted(lambda *a: said), brief, Ledger()))
+    assert [e.fields for e in got.entities] == [["size int min 1 required", "note text", "winner text readonly"],
+                                               ["raffle ref(raffle) required", "paid bool default false readonly"]]
+    assert {o.fn: o.inputs for o in got.operations} == {"ticket_pay": ["cents int min 1 required"], "raffle_chances": []}

@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.reader import named_by_routes, read_brief, settle, singular
-from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation
+from slm.swarm.reader import line_of, named_by_routes, read_brief, settle, singular, told_field
+from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation, plural
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
 
@@ -151,6 +151,15 @@ async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, 
     return raw
 
 
+def _as_told(field: str, line: str, sent: bool = False) -> str:
+    """A field from a line in other words. What the system keeps can't be sent, and what has no value to start from and isn't called optional
+    has to be sent. Small models forget to write either down. An input is `sent` by definition."""
+    said = told_field(line, field.split(" ")[0])
+    if said == "readonly" and not sent:
+        return field if " readonly" in field else field.replace(" required", "") + " readonly"
+    return field if said == "optional" or re.search(r" (?:readonly|required|default)\b", field) or " bool" in field else f"{field} required"
+
+
 def with_read(raw: dict, brief: list[str]) -> dict:
     """What code read in the brief wins over what the manager wrote about the same line or thing. A route told in other words is certain too:
     the manager only says what it takes. When the brief spells out its routes, any other operation was made up."""
@@ -161,7 +170,10 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         e["fields"] = [re.sub(r"\bref\((\w+)\)", lambda m: f"ref({new.get(m.group(1), m.group(1))})", f) for f in e["fields"]]
     for o in raw["operations"]:
         o["entity"] = new.get(o["entity"], o["entity"])
-    ops, _ = settle(got, brief)
+    for e in raw["entities"]:
+        if line := line_of(e["name"], brief, got.unread):
+            e["fields"] = [_as_told(f, line) for f in e["fields"]]
+    ops, _ = settle(got, brief, tuple(e["name"] for e in raw["entities"]))
     raw["entities"] = [{"name": n, "fields": f} for n, f in got.things.items()] + [e for e in raw["entities"] if singular(e["name"], list(got.things)) not in got.things]
     done = {o["lines"][0] for o in ops}
     names = {o["name"] for o in ops if o["kind"] == "helper"}
@@ -171,8 +183,15 @@ def with_read(raw: dict, brief: list[str]) -> dict:
     for c in got.open:
         same = [o for o in mine if o["kind"] != "helper" and o["name"] in (c["name"], f"{o['entity']}_{c['name']}")] or \
                [o for o in mine if o["kind"] != "helper" and o["lines"] == c["lines"]]
-        told.append({k: v for k, v in c.items() if k != "things"} | {"entity": singular(c["things"], things), "inputs": same[0]["inputs"] if same else []})
+        entity, line = singular(c["things"], things), brief[c["lines"][0] - 1]
+        # the record in the URL is not sent a second time, and no input is a list, so none is called what a table is called
+        inputs = [_as_told(f, line, sent=True) for f in (same[0]["inputs"] if same else []) 
+                  if f.split(" ")[0] not in [*map(plural, things), *([entity, f"{entity}_id"] if c["on"] == "one" else [])]]
+        told.append({k: v for k, v in c.items() if k != "things"} | {"entity": entity, "inputs": inputs})
     text = " ".join(brief)
+    for o in mine:
+        if o["kind"] == "helper" and 1 <= o["lines"][0] <= len(brief):
+            o["inputs"] = [_as_told(f, brief[o["lines"][0] - 1], sent=True) for f in o["inputs"]]
     left = [o for o in mine if o["kind"] == "helper" and re.search(rf"\b{o['name']}\b", text)] if got.calls or got.open else \
            [o for o in mine if not done & set(o["lines"])]
     raw["operations"] = ops + told + left

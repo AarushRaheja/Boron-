@@ -155,9 +155,29 @@ def named_by_routes(got: Read, things: list[str]) -> dict[str, str]:
     return out
 
 
-def settle(got: Read, brief: list[str]) -> tuple[list[dict], bool]:
-    """The operations that are certain, and whether that is the whole brief. The title may say anything, as long as it names no route."""
-    names, ops, whole = list(got.things), [], True
+def told_field(line: str, name: str) -> str | None:
+    """What a line in other words says about one of its fields: "readonly" if the system keeps it, "optional" if it may be left out."""
+    word = re.compile(rf"\b{name.replace('_', '[ _]')}\b", re.IGNORECASE)
+    for sentence in re.split(r"(?<=[.;])\s+", line):
+        before, system, after = sentence.partition("the system") if "the system" in sentence else sentence.partition("The system")
+        if system and word.search(after if re.search(r"\w", after) else before):
+            return "readonly"
+        if word.search(sentence) and re.search(r"\b(?:optional|may|can be (?:left|empty)|not needed|if (?:any|given|known|there))\b", sentence, re.IGNORECASE):
+            return "optional"
+    return None
+
+
+def line_of(thing: str, brief: list[str], lines: list[int]) -> str:
+    """The line that describes a thing in other words: the one that names it first. The title doesn't count."""
+    at = {i: m.start() for i in lines if i > 1 and not ROUTE.search(brief[i - 1])
+          and (m := re.search(rf"\b(?:{thing}|{plural(thing)})\b".replace("_", " "), brief[i - 1], re.IGNORECASE))}
+    return brief[min(at, key=at.get) - 1] if at else ""
+
+
+def settle(got: Read, brief: list[str], known: tuple[str, ...] = ()) -> tuple[list[dict], bool]:
+    """The operations that are certain, and whether that is the whole brief. The title may say anything, as long as it names no route.
+    `known` are things that are told in other words, so somebody else had to name them."""
+    names, ops, whole = [*got.things, *known], [], True
     for c in got.calls:
         entity = singular(c["things"], names)
         if entity in names:
