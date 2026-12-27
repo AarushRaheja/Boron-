@@ -2,6 +2,9 @@
 
 2026-12-26. Code: `slm/swarm`. How it works: [docs/SWARM.md](../SWARM.md). Spend: $0 (Kaggle, two free T4s).
 
+> **Corrected 2026-12-27.** The single agent below was handicapped: a repair that returned only one function was wasted. With that fixed and
+> 20 new briefs, the swarm is no better than a single agent. See [the new results](2026-12-27-swarm-without-tests.md).
+
 **Short answer.** One worker drafts every rule of the project in one call, code runs the result, and single-rule workers only fix what
 failed. With an untrained Qwen3.5-9B (4-bit, fits one T4) that gets 56 of 63 endpoints right on briefs it was not tuned on. The same model as
 a single agent, with the same checks and retries, gets 51. More workers and more talking did not help.

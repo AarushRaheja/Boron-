@@ -6,7 +6,7 @@ write one function each, and code decides what is kept by running it.
 ```
 brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, create/read/update/delete, per-user isolation)
                      │
-                     ├─► tester: test cases for each rule, written before any code exists
+                     ├─► tester (off by default): test cases for each rule, written before any code exists
                      │
                      └─► board ◄──► workers: one function per rule, side by side
                                       │
@@ -18,7 +18,8 @@ brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, c
 | Part | Model? | Job | File |
 |---|---|---|---|
 | Manager | yes | Brief to plan: things, fields, operations. Code checks the plan and sends back the exact problem. | `manager.py` |
-| Tester | yes | A few cases per rule. Cases that contradict the plan or the rule are thrown out by code. | `manager.py` |
+| Tester | yes, off | A few cases per rule. Cases that contradict the plan or the rule are thrown out by code. Costs five times the tokens and gains nothing with models this small. | `manager.py` |
+| Referee | yes, off | When code misses a case a model wrote, other workers work the case out again before any code is changed. | `referee.py` |
 | Scaffold | no | Everything that is the same in every backend. It costs no tokens and is never wrong in a new way. | `scaffold.py`, `runtime/` |
 | Workers | yes | One async function per rule, against a five-method `db`. | `worker.py` |
 | Board | no | What workers share: tables, signatures, code that passed, errors others hit. | `board.py` |
@@ -48,12 +49,22 @@ They don't chat. They leave finished work and errors on the board, and each prom
 
 ## What counts as passing
 
-The cases given, plus 24 probes (`probes.py`): situations made up from the plan, half of them random and half one small step away from a
+The cases given, if there are any, plus 24 probes (`probes.py`): situations made up from the plan, half of them random and half one small step away from a
 case. Nobody knows the right answer to a probe, but code may not crash on it, and if the rule says `{shop, spent}` the answer has to have
 those keys. A name that comes back as a number is an id, and a change the rule asks for ("Take price from credits") that the code never
 writes is a mistake too. Before probes, 157 of 242 wrong endpoints had passed every check the swarm had, and nothing ever tried to fix them.
 
-`agree` and `judge` go further and compare what different workers' code does on the probes. They are off: see the results.
+Reading the rule and the code side by side finds more, also without a model:
+
+- the rule names an error more often than the code raises it (two cases of 409, one `Fail(409)`)
+- the answer has a value from before the update that changed it
+- the whole record where the rule says "the task's id", a list where it describes one answer, or another record than "return the habit"
+- `isinstance(x, dict)` on a column, which hides a crash by skipping the work
+
+None of this can tell that a number is wrong. So try the endpoints whose numbers matter.
+
+`solve`, `doubt`, `agree` and `judge` go further. `solve` is the referee. `doubt` changes one detail of finished code at a time, such as `<` to
+`<=`, and asks a worker which line the rule means (`doubt.py`). `agree` and `judge` compare what different workers' code does on the probes. All are off: see the results.
 
 Mistakes that have one possible fix are fixed by code, not by another call: a missing `await`, `today = today()`, a returned row that is out
 of date, and anything in the plan that contradicts what the brief says outright.
@@ -72,7 +83,8 @@ uv run slm swarm report out/swarm/results.jsonl --mean
 is, each thing with its fields, and each rule. The corrections to a plan rely on that form. Say which
 keys an answer has, as in `return {name, spent}`: with "return the names" the workers and the tests guess differently.
 
-`build` prints `ok`, `FAIL` or `ran` for each rule. `ran` means no usable test case was left, so read that one yourself.
+`build` prints `ran` or `FAIL` for each rule: `ran` passed every check above. With `--tests` the manager writes test cases too, and `ok` means
+code also passed those.
 `python slm/swarm/examples/try_gym.py out/gym` uses the built gym over HTTP.
 
 ## Train it
@@ -87,9 +99,10 @@ that learned from our answers made workers worse on new briefs, so workers run u
 
 ## The benchmark
 
-Eight briefs for tuning (`bench/dev.py`), seven for comparing recipes (`bench/valid.py`) and six held out (`bench/heldout.py`). A project
+21 briefs for tuning (`bench/dev.py`, `bench/valid.py`, `bench/heldout.py`) and 20 held out (`bench/fresh.py`, `bench/fresh_more.py`). A project
 works only if every operation passes its hidden tests and the basic endpoints, sign-in and isolation tests pass too. The reference code
-passes all 21; an empty project passes no operation. Workers see a few public cases, never the hidden tests. Failures on the validation
-briefs were read while building the probes, so those count as tuning briefs now. The held-out ones were scored twice and never read.
+passes all 41; an empty project passes no operation. Workers see a few public cases or none, never the hidden tests. The 20 were scored once,
+with settings frozen on the 21, and their failures have not been read. Score them again only for a new claim, and write new ones after that.
+`slm swarm compare` says how sure a difference between two arms is.
 
-Results: [docs/results/2026-12-26-backend-swarm.md](results/2026-12-26-backend-swarm.md). The `kaggle*.sh` scripts reproduce them on Kaggle.
+Results: [2026-12-27, without written tests](results/2026-12-27-swarm-without-tests.md) and [2026-12-26, how many workers and how much talk](results/2026-12-26-backend-swarm.md). The `kaggle*.sh` scripts reproduce them on Kaggle.

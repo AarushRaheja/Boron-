@@ -56,8 +56,9 @@ plans, workers write one function per rule, and code keeps only what passes when
 uv run slm swarm build slm/swarm/examples/gym.txt --out out/gym --worker <model> --url <OpenAI-compatible server>
 ```
 
-How it works: [`docs/SWARM.md`](docs/SWARM.md). What was measured, including what failed:
-[`docs/results/2026-12-26-backend-swarm.md`](docs/results/2026-12-26-backend-swarm.md).
+How it works: [`docs/SWARM.md`](docs/SWARM.md). On 20 new briefs, 11 of 60 builds worked completely, about the same
+as a single agent (10 of 60). What was measured, including what failed:
+[`2026-12-27`](docs/results/2026-12-27-swarm-without-tests.md), [`2026-12-26`](docs/results/2026-12-26-backend-swarm.md).
 
 ## Results of the full-stack version (measured 2026-11-07)
 

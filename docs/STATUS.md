@@ -1,13 +1,13 @@
 # Status
 
-Last updated 2026-12-26, with the backend swarm. Update this file in the PR that changes the
+Last updated 2026-12-27, with the backend swarm scored on 20 new briefs. Update this file in the PR that changes the
 picture.
 
 ## Works today
 
-- **Backend swarm** (`slm/swarm`, [how it works](SWARM.md), [results](results/2026-12-26-backend-swarm.md)): a short brief becomes a FastAPI and
-  Postgres backend. On held-out briefs an untrained 9B gets 56 of 63 endpoints and 12 of 18 apps when given the plan and test cases, against
-  51 and 9 for the same model as a single agent. From the brief alone, with the trained 1.5B manager: 47 of 63 and 8 of 18.
+- **Backend swarm** (`slm/swarm`, [how it works](SWARM.md), [results](results/2026-12-27-swarm-without-tests.md)): a short brief becomes a FastAPI and
+  Postgres backend. On 20 new briefs, from the brief alone, an untrained 9B with the trained 1.5B manager gets 88 of 180 endpoints and 11 of 60
+  apps right. The same model as a single agent gets 84 and 10, which is a tie.
 - **Pipeline end to end, no model needed.** `uv run slm run --project 0` plans with the gold plan,
   dispatches 13 tasks over 5 dependency levels to oracle specialists, and the integrator passes every
   seam check (18 files written).
@@ -21,7 +21,8 @@ picture.
 
 ## Not done yet
 
-- **Swarm:** the tests a small model writes are the weakest link (12 of 18 apps with our cases, 8 with its own). Workers run untrained: training
+- **Swarm:** most apps from a new brief still have a wrong endpoint, and the swarm has no proven lead over a single agent. About 17 of 60 endpoints
+  pass every check and are wrong. Tests written by small models did not help and are off. Workers run untrained: training
   on our answers made them worse on new briefs, and training on their own passing answers is built but untried.
 
 - **No trained specialists for the web-project task.** The repo's own checklist (README) still has
