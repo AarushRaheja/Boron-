@@ -281,15 +281,19 @@ def test_prompt(plan: BackendPlan, op: Operation, brief: list[str]) -> str:
 
 
 async def write_examples(model: Model, plan: BackendPlan, op: Operation, brief: list[str], ledger: Ledger, trained: bool = False,
-                         backup: Model | None = None) -> list[Example]:
+                         backup: Model | None = None, complete: bool = False) -> list[Example]:
     """Cases for one operation. Anything the plan or the rule contradicts is thrown out by code. If that leaves no case where the
-    rule succeeds, the backup model is asked too: without one, code that does nothing useful would pass."""
+    rule succeeds, the backup model is asked too: without one, code that does nothing useful would pass.
+    With `complete` it is also asked for every error the rule names that has no case yet."""
     rule, out = rule_text(op, brief), []
+    named = list(dict.fromkeys(re.findall(r"\b4\d\d\b", rule))) if complete else []
     for m, short in ((model, trained), *([(backup, False)] if backup and (trained or backup is not model) else [])):
-        r = await m.ask(TEST_SHORT if short else TEST_SYSTEM, test_prompt(plan, op, brief), max_tokens=600)
+        gone = [s for s in named if not any(str(ex.status) == s for ex in out)] if out else []
+        want = f"\n\nWrite only these cases: {', '.join(['200'] * (not any(ex.status < 300 for ex in out)) + gone)}." if gone else ""
+        r = await m.ask(TEST_SHORT if short else TEST_SYSTEM, test_prompt(plan, op, brief) + want, max_tokens=600)
         ledger.add("test", op.fn, m.name, r)
         out += [ex for ex in parse_cases(r.text, plan, op) if sound(plan, op, ex, rule) and ex not in out]
-        if any(ex.status < 300 for ex in out):
+        if any(ex.status < 300 for ex in out) and all(any(str(ex.status) == s for ex in out) for s in named):
             break
     return out
 
@@ -390,8 +394,8 @@ def sound(plan: BackendPlan, op: Operation, ex: Example, rule: str) -> bool:
     for fields, values in ((names[op.entity], ex.row), (params, ex.input), *((names[r.entity], r.values) for r in ex.related)):
         if any(not _fits(fields[k], v) for k, v in values.items()):
             return False
-    if ex.status >= 300 and ex.returns:
-        ex.returns = {}
+    if ex.status >= 300:  # an error undoes everything, so there is nothing else to check
+        ex.returns, ex.after = {}, {}
     return True
 
 

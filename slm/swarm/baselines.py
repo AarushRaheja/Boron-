@@ -14,6 +14,7 @@ from slm.swarm.checks import Report, check
 from slm.swarm.engine import NOTES, Candidate, SwarmConfig, build_probes
 from slm.swarm.model import Ledger, Model
 from slm.swarm.probes import slips
+from slm.swarm.referee import Referee
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example
@@ -41,6 +42,24 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
 
     probes = list(build_probes(plan, brief, examples, cfg.probe).values())
 
+    referee = Referee(model, plan, brief, examples, ledger, cfg.solve, cfg.seed)
+
+    async def arbitrate() -> int:
+        """The referee looks at the cases of the best answer, one operation at a time, the way it does for the swarm."""
+        waited = 0
+        for op in plan.operations if cfg.solve else ():
+            mine = [i for i, (o, _) in enumerate(cases) if o.fn == op.fn]
+            reports = [t[0].report for t in tried if len(t[0].report.outcomes) == len(cases)]
+            best = max(tried, key=lambda t: t[0].score())[0].report
+            if best.ok or not mine or best not in reports:
+                continue
+            parts = {id(r): Report([r.outcomes[i] for i in mine], r.broken) for r in reports}
+            waited = max(waited, await referee.settle(op, parts[id(best)], list(parts.values())))
+            for r in reports:
+                r.outcomes = r.outcomes[:mine[0]] + parts[id(r)].outcomes + r.outcomes[mine[-1] + 1:]
+            cases[mine[0]:mine[-1] + 1] = [(op, ex) for ex in examples[op.fn]]
+        return waited
+
     async def attempt(prompt: str, seed: int, temp: float) -> tuple[Candidate, dict[str, str]]:
         r = await model.ask(SYSTEM, prompt, seed=seed, temperature=temp, max_tokens=cfg.max_tokens * len(plan.operations))
         ledger.add("mono", "", model.name, r)
@@ -54,16 +73,18 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
         return max(c.tok_out for c in ledger.calls[-n:])
 
     tried = [await attempt(base, cfg.seed, 0.0)]
-    chain = last(1)
+    chain = last(1) + await arbitrate()
     if not tried[0][0].ok and cfg.width > 1:
         tried += await asyncio.gather(*[attempt(base, cfg.seed + i, cfg.temperature) for i in range(1, cfg.width)])
         chain += last(cfg.width - 1)
+        chain += await arbitrate()
     for n in range(cfg.repairs):
         best = max(tried, key=lambda t: t[0].score())
         if best[0].ok:
             break
         tried.append(await attempt(retry_prompt(base, best[0].code, best[0].report.facts()), cfg.seed + 100 + n, cfg.temperature))
         chain += last(1)
+        chain += await arbitrate()
     return max(tried, key=lambda t: t[0].score())[1], chain
 
 

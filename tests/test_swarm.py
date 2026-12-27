@@ -29,6 +29,7 @@ from slm.swarm.manager import (
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
 from slm.swarm.probes import answer_keys, id_as_text, shape_miss, slips
+from slm.swarm.referee import SOLVE_SYSTEM
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
 from slm.swarm.spec import BackendPlan, Example, Field
@@ -191,6 +192,41 @@ def test_a_wrong_model_written_case_is_dropped(needs_sandbox):
             res = await s.build(SHOP.plan(), SHOP.lines(), cases)
             assert res.units["order_cancel"].ok and len(s.examples["order_cancel"]) == len(cases["order_cancel"]) - 1
     run(go())
+
+
+@pytest.mark.parametrize("said, left, want", [("The order is a draft.\nresult 200\n  get status=cancelled", 1, "corrected"),
+                                             ("result 200\n  get status=paid", 1, "stands"), ("I can't tell.", 0, "dropped")])
+def test_a_missed_case_is_worked_out_again_before_code_changes(needs_sandbox, said, left, want):
+    repaired = []
+
+    def answer(sy, u, seed):
+        if sy == SOLVE_SYSTEM:
+            assert "paid" not in u.split("Situation:")[1].split("asked for")[0] and "async def" not in u
+            return said
+        repaired.append("Running it showed" in u)
+        return f"```python\n{SHOP.gold()[asked_for(u)]}\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            s = Swarm(scripted(answer), box, SwarmConfig(width=1, solve=3))
+            cases = {"order_cancel": [Example(row={"status": "draft"}, status=200, returns={"status": "paid"})]}
+            res = await s.build(SHOP.plan(), SHOP.lines(), cases)
+            assert s.referee.verdicts == {want: 1} and len(s.examples["order_cancel"]) == left
+            assert res.units["order_cancel"].ok == (want != "stands") == (not any(repaired))
+            assert cases["order_cancel"][0].returns == {"status": "paid"}
+    run(go())
+
+
+def test_an_error_without_a_case_is_asked_for_by_name():
+    seen = []
+
+    def answer(sy, u, seed):
+        seen.append(u)
+        return "case 404\n  row price=3\n  send member=9" if "Write only" in u else "case 200\n  row price=0\n  with member credits=2\n  send member=1"
+
+    op, rule = GYM.operations[0], GYM_RULE + " An unknown member is 404."
+    got = run(write_examples(scripted(answer), GYM, op, [rule], Ledger(), backup=scripted(answer), complete=True))
+    assert [x.status for x in got] == [200, 404] and seen[-1].endswith("Write only these cases: 402, 404.")
 
 
 def test_generated_code_cannot_reach_the_network(needs_sandbox):

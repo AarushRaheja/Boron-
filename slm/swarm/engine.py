@@ -27,6 +27,7 @@ from slm.swarm.board import LEVELS, Board, rule_text
 from slm.swarm.checks import Probe, Report, check, describe_case
 from slm.swarm.model import Ledger, Model, Reply
 from slm.swarm.probes import COUNT, make_probes, slips
+from slm.swarm.referee import Referee
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
@@ -58,6 +59,7 @@ class SwarmConfig:
     notes: bool = True  # workers first restate every condition of the rule as a comment
     judge: bool = False  # a worker settles what is left of a disagreement
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
+    solve: int = 0  # how many workers work out a case by themselves before code is changed because of it, 0 for none
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
 
     def __post_init__(self) -> None:
@@ -147,6 +149,7 @@ class Swarm:
         self.board = Board(plan)
         self.brief, self.examples = brief, {k: list(v) for k, v in examples.items()}
         self.probes = build_probes(plan, brief, self.examples, self.cfg.probe)
+        self.referee = Referee(self.worker, plan, brief, self.examples, self.ledger, self.cfg.solve, self.cfg.seed)
         self.drafts, self.more, head = [], None, 0
         if self.cfg.together:
             code, head = await self._draft_all(0)
@@ -170,11 +173,13 @@ class Swarm:
         cfg = self.cfg
         if op.fn in self.drafts[0]:
             tried.append(await self._run(op, self.drafts[0][op.fn], "together"))
+            await self._arbitrate(op, tried)
         if cfg.drafts > 1 and (cfg.agree > 1 or not self._passing(tried)):
             self.more = self.more or asyncio.ensure_future(asyncio.gather(*[self._draft_all(n) for n in range(1, cfg.drafts)]))
             got = await self.more
             tried += await asyncio.gather(*[self._run(op, code[op.fn], "together") for code, _ in got if op.fn in code])
             self.clock[op.fn] = max(self.clock[op.fn], self.head + max(tok for _, tok in got))
+            await self._arbitrate(op, tried)
 
     # --- one operation -------------------------------------------------------
 
@@ -268,6 +273,7 @@ class Swarm:
         got = await asyncio.gather(*[one(s, i) for s, i in jobs])
         self.clock[op.fn] += wait + max(t for _, t in got)
         tried += [c for c, _ in got]
+        await self._arbitrate(op, tried)
         if not self.cfg.trust_examples:
             await self._drop_disputed(op, tried)
 
@@ -306,6 +312,11 @@ class Swarm:
         """Most checks passed. Ties go to the behaviour most workers agree on, then to the earliest try."""
         votes = Counter(c.report.behaviour() for c in tried if c.code)
         return max(tried, key=lambda c: (*c.score(), votes[c.report.behaviour()], -tried.index(c)))
+
+    async def _arbitrate(self, op: Operation, tried: list[Candidate]) -> None:
+        """Before code is changed because of a case, the case itself is checked."""
+        if self.cfg.solve and tried and not self._passing(tried):
+            self.clock[op.fn] += await self.referee.settle(op, self._best(tried).report, [c.report for c in tried])
 
     async def _drop_disputed(self, op: Operation, tried: list[Candidate]) -> None:
         """A model-written case is dropped when at least three working candidates all miss it and most of them give the

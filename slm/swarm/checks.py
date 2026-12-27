@@ -25,6 +25,7 @@ class Outcome:
     fact: str = ""
     got: str = ""  # what the candidate did, for comparing candidates with each other
     crashed: bool = False
+    seen: tuple[int, Any, dict | None] | None = None  # status, answer and the record afterwards, to score again if the case changes
 
 
 @dataclass
@@ -200,25 +201,36 @@ async def run_example(app: App, plan: BackendPlan, op: Operation, ex: Example, h
     if status == 500 and isinstance(body, dict) and "crash" in body:
         return Outcome(False, f"With {case}: it crashed with {body['crash']}", "crash", crashed=True)
     after = None
-    if ex.after:
+    if op.on == "one" or ex.after:
         row = await app.admin.fetchrow(f"SELECT * FROM {q(plan.entity(op.entity).table)} WHERE id = 1")
-        after = {k: (dict(row).get(k) if row else None) for k in ex.after}
+        after = dict(row) if row else None
+    return score(op, ex, (status, body, after))
+
+
+def score(op: Operation, ex: Example, seen: tuple[int, Any, dict | None]) -> Outcome:
+    """Compare what the code did with what the case expects."""
+    status, body, row = seen
+    case = describe_case(op, ex)
+    after = {k: (row or {}).get(k) for k in ex.after} if ex.after else None
     got = json.dumps([status, {k: body.get(k) for k in ex.returns} if isinstance(body, dict) else body, after],
                      default=str, sort_keys=True)
+
+    def miss(why: str) -> Outcome:
+        return Outcome(False, f"With {case}: {why}", got, seen=seen)
+
     ok_status = status < 300 if ex.status < 300 else status == ex.status
     if not ok_status:
         want = "success" if ex.status < 300 else f"status {ex.status}"
-        return Outcome(False, f"With {case}: expected {want}, got status {status} {_show(body)}", got)
+        return miss(f"expected {want}, got status {status} {_show(body)}")
     for k, v in ex.returns.items():
         if not isinstance(body, dict) or k not in body:
-            return Outcome(False, f"With {case}: the answer must have {k!r}, got {_show(body)}", got)
+            return miss(f"the answer must have {k!r}, got {_show(body)}")
         if not same(v, body[k]):
-            return Outcome(False, f"With {case}: expected {k} = {_show(v)}, got {_show(body[k])}", got)
+            return miss(f"expected {k} = {_show(v)}, got {_show(body[k])}")
     for k, v in ex.after.items():
         if not same(v, after[k]):
-            return Outcome(False, f"With {case}: afterwards the {op.entity} should have {k} = {_show(v)}, "
-                                  f"it has {_show(after[k])}", got)
-    return Outcome(True, "", got)
+            return miss(f"afterwards the {op.entity} should have {k} = {_show(v)}, it has {_show(after[k])}")
+    return Outcome(True, "", got, seen=seen)
 
 
 @dataclass

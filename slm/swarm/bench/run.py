@@ -60,15 +60,19 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
     lines, ledger, t0 = brief.lines(), Ledger(), time.time()
     row = {"arm": arm, "brief": brief.id, "worker": worker.name, "manager": manager.name if "plan" in extra else None,
            "bigger": bigger.name if bigger and extra.get("escalate") else None}
-    plan, examples, critical, visible = brief.plan(), brief.examples(), None, None
+    plan, examples, critical, visible, final = brief.plan(), brief.examples(), None, None, None
     try:
         if extra.get("plan") == "model":
             plan = await make_plan(manager, lines, ledger, trained=extra.get("manager") == "trained")
             row["plan"] = plan.model_dump()
             critical = int(ledger.total("tok_out"))
         if extra.get("tests") == "model":
-            got = await asyncio.gather(*[write_examples(manager, plan, o, lines, ledger, extra.get("manager") == "trained", worker) for o in plan.operations])
+            tester = worker if extra.get("tester") == "worker" else manager
+            got = await asyncio.gather(*[write_examples(tester, plan, o, lines, ledger, tester is manager and extra.get("manager") == "trained", worker,
+                                                        extra.get("complete") == "true") for o in plan.operations])
             examples = {o.fn: ex for o, ex in zip(plan.operations, got, strict=True)}
+        elif extra.get("tests") == "none":
+            examples = {o.fn: [] for o in plan.operations}
         elif extra.get("plan") == "model":
             examples = {k: v for k, v in examples.items() if k in {o.fn for o in plan.operations}}
         if kind == "swarm":
@@ -77,7 +81,7 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
             files, critical = res.files, (critical or 0) + res.critical_tokens
             visible = {u.fn: u.ok for u in res.units.values()}
             row["stages"] = {u.fn: u.stage for u in res.units.values()}
-            row["code"] = res.code
+            row["code"], row["verdicts"], final = res.code, dict(swarm.referee.verdicts), swarm.examples
         elif kind == "mono":
             code, chain = await mono(worker, box, cfg, plan, lines, examples, ledger)
             critical = (critical or 0) + chain
@@ -91,8 +95,11 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
         files, row["plan_failed"] = project_files(BackendPlan(name="empty", entities=brief.plan().entities, operations=[]), {}), str(e)
     build_s = time.time() - t0
     if extra.get("tests") == "model" and "plan" not in extra:  # how many of the model's own cases does correct code pass?
-        rep = await check(box, reference_files(brief), plan, [(o, x) for o in plan.operations for x in examples[o.fn]])
-        row["cases"] = [sum(o.ok and o.got != "skipped" for o in rep.outcomes), len(rep.outcomes)]
+        for key, some in (("cases", examples), ("cases_after", final)):
+            if some is not None:
+                rep = await check(box, reference_files(brief), plan, [(o, x) for o in plan.operations for x in some[o.fn]])
+                row[key] = [sum(o.ok and o.got != "skipped" for o in rep.outcomes), len(rep.outcomes)]
+                row[f"{key}_wrong"] = [o.fact for o in rep.outcomes if not o.ok]
     g = await grade(box, brief, files)
     return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
                   "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
@@ -132,7 +139,8 @@ async def run(arms: list[str], briefs: list[Brief], out: Path, worker: Model, ma
 def summary(rows: list[dict]) -> dict:
     units = [not v for r in rows for v in r["units"].values()]
     n = len(rows) or 1
-    return {"projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
+    cases = {k: [sum(r[k][i] for r in rows if k in r) for i in (0, 1)] for k in ("cases", "cases_after")}
+    return {**cases, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
             "tok_in": sum(r["tok_in"] for r in rows) / n, "tok_out": sum(r["tok_out"] for r in rows) / n,
             "critical": sum(r["critical_tok"] or r["tok_out"] for r in rows) / n, "calls": sum(r["calls"] for r in rows) / n}
 
@@ -140,7 +148,8 @@ def summary(rows: list[dict]) -> dict:
 def line(arm: str, model: str, rows: list[dict]) -> str:
     s = summary(rows)
     return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
-            f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}")
+            f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}"
+            + "".join(f"  {k.replace('_', ' ')} right {s[k][0]}/{s[k][1]}" for k in ("cases", "cases_after") if s[k][1]))
 
 
 def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
