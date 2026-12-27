@@ -9,6 +9,7 @@ import pytest
 
 from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
+from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.run import plan_differences
 from slm.swarm.bench.valid import VALID
@@ -81,7 +82,7 @@ def needs_sandbox():
 # --- the benchmark has to be fair before any score means anything ------------------
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH, ids=lambda b: b.id)
 def test_reference_code_passes_and_empty_code_fails(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
@@ -306,7 +307,7 @@ def test_a_project_may_have_its_own_users_and_sessions(needs_sandbox):
 
 
 def test_a_plan_survives_its_text_format():
-    for b in DEV + VALID + HELDOUT:
+    for b in DEV + VALID + HELDOUT + FRESH:
         got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger()))
         assert got.entities == b.plan().entities, b.id
         assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
@@ -382,14 +383,14 @@ def test_an_id_where_a_name_belongs_is_seen():
     assert not id_as_text(GYM, [{"name": None, "credits": 3}]) and not id_as_text(GYM, 4)
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH, ids=lambda b: b.id)
 def test_no_slip_is_seen_in_reference_code(brief):
     plan = brief.plan()
     assert not [x for op in plan.operations for x in slips(plan, op, rule_text(op, brief.lines()), brief.gold()[op.fn])]
 
 
 def test_reference_plans_cover_their_briefs():
-    for b in DEV + VALID + HELDOUT:
+    for b in DEV + VALID + HELDOUT + FRESH:
         assert missed_routes(b.plan(), b.lines()) == [], b.id
 
 
@@ -495,7 +496,7 @@ def test_training_prefers_the_models_own_passing_answer(needs_sandbox, tmp_path)
 # --- probes and agreement ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH, ids=lambda b: b.id)
 def test_correct_code_never_trips_a_probe(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
