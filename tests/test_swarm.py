@@ -12,7 +12,7 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
-from slm.swarm.bench.run import plan_differences
+from slm.swarm.bench.run import plan_differences, paired
 from slm.swarm.bench.valid import VALID
 from slm.swarm.board import rule_text
 from slm.swarm.checks import check
@@ -441,6 +441,14 @@ def test_the_record_the_rule_asks_for_is_the_answer():
 def test_two_ends_of_a_span_are_doubted_together():
     code = "async def f(db, a, b):\n    for x in await db.find('stays'):\n        if x['a'] <= b and x['b'] >= a:\n            return False\n    return True"
     assert "if x['a'] < b and x['b'] > a: return False" in [d.now for d in doubts(code)]
+
+
+def test_two_arms_are_compared_brief_by_brief():
+    rows = [{"arm": f"{a} seed={s}", "brief": f"b{b}", "works": a == "x", "units": {"f": "", "g": "" if a == "x" or b else "bad"}}
+            for a in "xy" for b in range(4) for s in (0, 1)]
+    text = paired(rows, "x", "y")
+    assert "4 briefs, 2 runs each" in text and "endpoints: +1.0 per run, 95% interval +0.0 to" in text
+    assert "working apps: +4.0 per run, 95% interval +4.0 to +4.0" in text
 
 
 def test_an_id_where_a_name_belongs_is_seen():

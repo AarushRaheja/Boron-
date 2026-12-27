@@ -115,6 +115,14 @@ def report(files: list[Path], why: bool = typer.Option(False, help="Also show ev
             typer.echo("\n".join(x for r in rows for x in failures(r, code)))
 
 
+@app.command()
+def compare(file: Path, one: str, other: str) -> None:
+    """Is the first arm really better than the second, on the same briefs and seeds? Name arms in full, without the seed."""
+    from slm.swarm.bench.run import paired
+
+    typer.echo(paired([json.loads(x) for x in file.read_text().splitlines()], one, other))
+
+
 @app.command("train-data")
 def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 5000, start: int = 0, tries: int = 2,
                check: int = typer.Option(-1, help="Run only the first N rules. Default: all."),

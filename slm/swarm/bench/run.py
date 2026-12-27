@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 from collections import Counter
 from dataclasses import fields
@@ -186,3 +187,28 @@ def failures(row: dict, code: int = 900) -> list[str]:
             seen = (row.get("visible") or {}).get(fn)
             out += [f"-- {fn} ({'passed' if seen else 'failed'} its own checks): {bad}", str((row.get("code") or {}).get(fn))[:code]]
     return out
+
+
+def paired(rows: list[dict], one: str, other: str, draws: int = 10000) -> str:
+    """The difference between two arms with a 95% interval. Briefs are drawn again as a whole, because the endpoints of one brief and the runs of
+    one brief go right or wrong together: counting them one by one would make any difference look surer than it is."""
+    got: dict[str, dict[tuple[str, str], tuple[int, int]]] = {one: {}, other: {}}
+    for r in rows:
+        name, _, seed = r["arm"].rpartition(" seed=")
+        if name in got:
+            got[name][(r["brief"], seed)] = (sum(not v for v in r["units"].values()), int(r["works"]))
+    both = sorted(got[one].keys() & got[other].keys())
+    if not both:
+        return "no brief was scored with both arms"
+    runs = len({seed for _, seed in both})
+    diff: dict[str, list[float]] = {}
+    for brief, seed in both:
+        d = diff.setdefault(brief, [0.0, 0.0])
+        for i in (0, 1):
+            d[i] += (got[one][(brief, seed)][i] - got[other][(brief, seed)][i]) / runs
+    r, out = random.Random(0), []
+    for i, what in enumerate(("endpoints", "working apps")):
+        each = [d[i] for d in diff.values()]
+        sums = sorted(sum(r.choices(each, k=len(each))) for _ in range(draws))
+        out.append(f"{what}: {sum(each):+.1f} per run, 95% interval {sums[int(draws * 0.025)]:+.1f} to {sums[int(draws * 0.975)]:+.1f}")
+    return f"{len(diff)} briefs, {runs} runs each\n" + "\n".join(out)
