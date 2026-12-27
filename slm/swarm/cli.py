@@ -123,6 +123,15 @@ def compare(file: Path, one: str, other: str) -> None:
     typer.echo(paired([json.loads(x) for x in file.read_text().splitlines()], one, other))
 
 
+@app.command()
+def missed(files: list[Path], arm: str = typer.Option("", help="Only arms containing this text.")) -> None:
+    """Which operations go wrong most, in which arms, and how. Turns the briefs it shows into tuning briefs."""
+    from slm.swarm.bench.run import missed as sort_out
+
+    rows = [json.loads(x) for f in files for x in f.read_text().splitlines()]
+    typer.echo("\n".join(sort_out([r for r in rows if arm in r["arm"]])))
+
+
 @app.command("train-data")
 def train_data(out: Path = Path("out/swarm/train.jsonl"), rules: int = 5000, start: int = 0, tries: int = 2,
                check: int = typer.Option(-1, help="Run only the first N rules. Default: all."),

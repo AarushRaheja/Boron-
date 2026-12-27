@@ -712,3 +712,10 @@ def test_the_last_try_leaves_out_a_line_nobody_can_read():
     with pytest.raises(ValueError, match="items"):
         parse_plan(text, ["A shop."])
     assert parse_plan(text, ["A shop."], lenient=True)["entities"][0]["fields"] == ["total int"]
+
+
+def test_missed_counts_the_wrong_runs_of_each_arm():
+    from slm.swarm.bench.run import missed
+
+    rows = [{"arm": f"{a} seed={s}", "brief": "b", "units": {"f": bad, "g": None}} for a, s, bad in (("x", 0, "got 1"), ("x", 1, None), ("y", 0, "got 1"))]
+    assert missed(rows) == ["0: x", "1: y", "b f  wrong 1/2 1/1", "     2x got 1"]

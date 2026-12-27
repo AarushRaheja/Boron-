@@ -189,6 +189,24 @@ def failures(row: dict, code: int = 900) -> list[str]:
     return out
 
 
+def missed(rows: list[dict]) -> list[str]:
+    """Which operations go wrong, in how many runs of each arm, and how. The same fault in every arm points at the brief or the plan, not at a worker."""
+    arms, by = list(dict.fromkeys(r["arm"].rpartition(" seed=")[0] for r in rows)), {}
+    for r in rows:
+        for fn, bad in r["units"].items():
+            here = by.setdefault((r["brief"], fn), {"runs": Counter(), "wrong": Counter(), "how": Counter()})
+            arm = r["arm"].rpartition(" seed=")[0]
+            here["runs"][arm] += 1
+            here["wrong"][arm] += bool(bad)
+            here["how"][str(bad)[:300]] += bool(bad)
+    out = [f"{i}: {arm}" for i, arm in enumerate(arms)]
+    for (brief, fn), x in sorted(by.items(), key=lambda kv: -sum(kv[1]["wrong"].values())):
+        if sum(x["wrong"].values()):
+            out.append(f"{brief} {fn}  wrong " + " ".join(f"{x['wrong'][a]}/{x['runs'][a]}" for a in arms))
+            out += [f"     {n}x {how}" for how, n in x["how"].most_common(3) if n]
+    return out
+
+
 def paired(rows: list[dict], one: str, other: str, draws: int = 10000) -> str:
     """The difference between two arms with a 95% interval. Briefs are drawn again as a whole, because the endpoints of one brief and the runs of
     one brief go right or wrong together: counting them one by one would make any difference look surer than it is."""
