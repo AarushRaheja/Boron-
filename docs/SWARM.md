@@ -4,7 +4,9 @@
 write one function each, and code decides what is kept by running it.
 
 ```
-brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, create/read/update/delete, per-user isolation)
+brief ─► reader (plain code) ─► manager, only for lines told in free words ─► plan
+                                                                               │
+          scaffold (plain code: tables, sign-in, create/read/update/delete, per-user isolation)
                      │
                      ├─► tester (off by default): test cases for each rule, written before any code exists
                      │
@@ -17,7 +19,8 @@ brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, c
 
 | Part | Model? | Job | File |
 |---|---|---|---|
-| Manager | yes | Brief to plan: things, fields, operations. Code checks the plan and sends back the exact problem. | `manager.py` |
+| Reader | no | Reads what the brief states outright, for no tokens. A brief in the usual format needs no manager. | `reader.py` |
+| Manager | yes | Plans the lines told in free words. What the reader found always wins. Code checks the plan and sends back the exact problem. | `manager.py` |
 | Tester | yes, off | A few cases per rule. Cases that contradict the plan or the rule are thrown out by code. Costs five times the tokens and gains nothing with models this small. | `manager.py` |
 | Referee | yes, off | When code misses a case a model wrote, other workers work the case out again before any code is changed. | `referee.py` |
 | Scaffold | no | Everything that is the same in every backend. It costs no tokens and is never wrong in a new way. | `scaffold.py`, `runtime/` |
@@ -25,6 +28,11 @@ brief ─► manager ─► plan ─► scaffold (plain code: tables, sign-in, c
 | Board | no | What workers share: tables, signatures, code that passed, errors others hit. | `board.py` |
 | Engine | no | Starts whatever is ready, adds workers after a failure, stops when a check passes. | `engine.py` |
 | Sandbox | no | Boots each candidate with its own database and no network, and answers with facts. | `sandbox.py`, `checks.py` |
+
+The reader is new and **has no end-to-end score yet**. The published results used the trained 1.5B manager on every brief. On the five tuning
+briefs in free words (`bench/told.py`), the 9B worker model planned every table and route, with 2 of 5 plans exactly right, and the 1.5B
+manager got none exactly right. So `slm swarm build` lets the worker model plan unless `--manager` names another. `kaggle_unseen.sh` scores
+the reader on eight apps it wasn't built on (`bench/new.py`), each in the usual format and in free words.
 
 ## How the workers work together
 
