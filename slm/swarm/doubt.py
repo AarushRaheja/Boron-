@@ -10,13 +10,21 @@ and the changed code is already written and already ran, so no repair is needed.
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import random
 import re
 import zlib
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from slm.swarm.model import Ledger, Model
+
+if TYPE_CHECKING:
+    from slm.swarm.engine import Candidate
+
+MOST = 8  # pairs in one question
 FLIP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt}
 
 CHOOSE_SYSTEM = """You are given one rule of a backend and pairs of lines that differ in one detail. For each pair, find the words of the rule \
@@ -119,3 +127,32 @@ def read_choices(text: str, count: int) -> list[str]:
         if m and 1 <= int(m.group(1)) <= count:
             out[int(m.group(1)) - 1] = m.group(2)
     return out
+
+
+async def second_reading(model: Model, ledger: Ledger, fn: str, rule: str, best: Candidate, run: Callable[[str], Awaitable[Candidate]],
+                         votes: int, seed: int = 0) -> tuple[Candidate, int]:
+    """The code with every change that `votes` answers in a row ask for, and the output tokens that had to be waited for.
+    An answer that changes nothing ends it, so most rules cost one short call, and those with nothing to choose cost none."""
+    tried = doubts(best.code)
+    ran = await asyncio.gather(*[run(d.code) for d in tried])
+    seen, open_ = {best.report.behaviour()}, []
+    for d, c in zip(tried, ran, strict=True):
+        if c.ok and c.report.behaviour() not in seen:
+            seen.add(c.report.behaviour())
+            open_.append((d, c))
+    open_, waited = open_[:MOST], 0
+    for turn in range(votes):
+        if not open_:
+            return best, waited
+        prompt, letters = choose_prompt(rule, [d for d, _ in open_], turn)
+        r = await model.ask(CHOOSE_SYSTEM, prompt, seed=seed + turn, temperature=0.7 if turn > 1 else 0.0, max_tokens=100 * len(open_))
+        ledger.add("choose", fn, model.name, r)
+        waited += r.tok_out
+        open_ = [x for x, said, mine in zip(open_, read_choices(r.text, len(open_)), letters, strict=True) if said == mine]
+    if len(open_) == 1:
+        return open_[0][1], waited
+    code = best.code
+    for d, _ in open_:  # each was tried alone, so together they are made and run once more
+        code = next((x.code for x in doubts(code) if (x.was, x.now) == (d.was, d.now)), code)
+    both = await run(code) if open_ else best
+    return (both if both.ok else best), waited

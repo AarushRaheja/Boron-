@@ -11,6 +11,7 @@ import re
 
 from slm.swarm.board import rule_text
 from slm.swarm.checks import Report, check
+from slm.swarm.doubt import second_reading
 from slm.swarm.engine import NOTES, Candidate, SwarmConfig, build_probes
 from slm.swarm.model import Ledger, Model
 from slm.swarm.probes import slips
@@ -85,7 +86,24 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
         tried.append(await attempt(retry_prompt(base, best[0].code, best[0].report.facts()), cfg.seed + 100 + n, cfg.temperature))
         chain += last(1)
         chain += await arbitrate()
-    return max(tried, key=lambda t: t[0].score())[1], chain
+    code = max(tried, key=lambda t: t[0].score())[1]
+    waited = 0
+    for op in plan.operations if cfg.doubt else ():  # the same second look the swarm gets
+        if op.fn not in code:
+            continue
+
+        async def run(src: str, op: Operation = op) -> Candidate:
+            rep = await check(box, project_files(plan, {**code, op.fn: src}), plan, [c for c in cases if c[0].fn == op.fn],
+                              [p for p in probes if p.op.fn == op.fn])
+            if not rep.broken:
+                rep.misses += slips(plan, op, rule_text(op, brief), src)
+            return Candidate(src, rep, "choose")
+
+        best = await run(code[op.fn])
+        if best.ok:
+            best, tok = await second_reading(model, ledger, op.fn, rule_text(op, brief), best, run, cfg.doubt, cfg.seed)
+            code, waited = {**code, op.fn: best.code}, max(waited, tok)
+    return code, chain + waited
 
 
 async def raw(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, brief: list[str], examples: Cases,

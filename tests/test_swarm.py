@@ -1,5 +1,6 @@
 """The swarm without a real model: a scripted server stands in, everything it writes really runs."""
 
+import ast
 import asyncio
 import json
 import re
@@ -15,6 +16,7 @@ from slm.swarm.bench.run import plan_differences
 from slm.swarm.bench.valid import VALID
 from slm.swarm.board import rule_text
 from slm.swarm.checks import check
+from slm.swarm.doubt import CHOOSE_SYSTEM
 from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
 from slm.swarm.manager import (
     make_plan,
@@ -29,7 +31,7 @@ from slm.swarm.manager import (
     write_examples,
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
-from slm.swarm.probes import answer_keys, id_as_text, shape_miss, slips
+from slm.swarm.probes import answer_keys, id_as_text, one_answer, row_as_id, shape_miss, slips, stale, unanswered
 from slm.swarm.referee import SOLVE_SYSTEM
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -279,6 +281,28 @@ def test_unusable_replies_say_what_is_wrong(src, why):
         body(src)
 
 
+def test_finished_code_gets_the_reading_the_rule_means(needs_sandbox):
+    """`<=` for "less than" passes every check that doesn't know the answer. The worker is asked about that one line and only then it changes."""
+    wrong = {**SHOP.gold(), "product_low_stock": """async def product_low_stock(db, below):
+    return sorted([p for p in await db.find("products") if p["stock"] <= below], key=lambda p: p["stock"])"""}
+
+    def answer(system, user, seed):
+        if system == CHOOSE_SYSTEM:
+            pairs = re.findall(r"Pair (\d+)\nA: (.*)\nB: (.*)", user)
+            # always A where it has no idea, which changes nothing: the pair is the other way round the second time
+            return "\n".join(f'{n}: "x" so y. {"B" if "<= below" in a else "A"}' for n, a, _ in pairs)
+        return "```python\n" + "\n".join(wrong[f] for f in re.findall(r"^async def (\w+)", user, re.MULTILINE)) + "\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            _, res = await swarm(answer, box, together=True, doubt=2)
+            assert "['stock'] < below" in res.code["product_low_stock"]
+            assert {c.role for c in res.ledger.calls} == {"together", "choose"}
+            s = Swarm(scripted(answer), box, SwarmConfig(together=True))
+            assert "<= below" in (await s.build(SHOP.plan(), SHOP.lines(), {})).code["product_low_stock"]
+    run(go())
+
+
 def test_a_schema_with_only_a_comment_is_the_apps_fault_not_a_crash(needs_sandbox):
     async def go():
         async with Sandbox() as box:
@@ -370,12 +394,36 @@ def test_the_backup_writes_cases_when_none_is_left_where_the_rule_succeeds():
 def test_a_forgotten_change_and_a_double_insert_are_seen_in_the_code():
     op = GYM.operations[0]
     add = "    await db.insert('bookings', member=member, session=session['id'])\n"
-    head = "async def session_book(db, session, member):\n"
+    first = "async def session_book(db, session, member):\n"
+    head = first + "    if (await db.get('members', member))['credits'] < session['price']:\n        raise Fail(402, 'not enough credits')\n"
     pay = "    await db.update('members', member, credits=1)\n"
     assert slips(GYM, op, GYM_RULE, head + pay + add) == []
     assert "never writes price or credits" in slips(GYM, op, GYM_RULE, head + add)[0]
     assert "is the id of a record" in slips(GYM, op, GYM_RULE, head + "    b = {}\n" + pay.replace("credits=1", "credits=b['member'] + 1") + add)[0]
     assert "same row twice" in slips(GYM, op, GYM_RULE, head + pay + add + add.replace("await", "return await"))[0]
+    assert "1 case that answers 402, the code raises Fail(402, ...) for 0" in slips(GYM, op, GYM_RULE, first + pay + add)[0]
+
+
+def test_every_case_a_rule_gives_an_error_needs_its_own_condition():
+    rule = "POST /x. A finished one is 409. An unknown item is 404. Twice is 409."
+    one = "async def f(db, x, y):\n    if x['done']:\n        raise Fail(409, '')\n    if y is None or y['x'] != x['id']:\n        raise Fail(404, '')\n"
+    assert unanswered(rule, ast.parse(one)) == [("409", 2, 1)]
+    assert not unanswered(rule, ast.parse(one.replace("x['done']", "x['done'] or y['done']")))
+
+
+def test_a_value_from_before_an_update_is_seen_in_the_answer():
+    old = "async def f(db, card):\n    {}await db.update('cards', card['id'], balance=card['balance'] + 5)\n    return {{'balance': card['balance']}}"
+    assert "from before the update" in stale(ast.parse(old.format("")))[0]
+    assert not stale(ast.parse(old.format("card = ")))
+
+
+def test_one_dict_is_wanted_unless_the_rule_sounds_like_several():
+    gym = GYM.operations[0]
+    assert one_answer(gym, "GET /x. Returns {done, days} for the room.") and not one_answer(gym, "GET /x. Return {done, days} per room.")
+    pick = "POST /x. Return {picked}, a list of {shelf, qty} with what was taken."
+    assert one_answer(gym, pick) and answer_keys(pick) == ["picked"]
+    assert "one dict" in shape_miss(["done"], [{"done": 1}], True) and not shape_miss(["done"], [{"done": 1}])
+    assert row_as_id("Return {task, left}: the task's id", {"task": {"id": 1}}) and not row_as_id("Return {task}: the task", {"task": {"id": 1}})
 
 
 def test_an_id_where_a_name_belongs_is_seen():

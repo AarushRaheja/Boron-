@@ -9,6 +9,7 @@ For every operation:
   3. if none passes, `repairs` rounds show a worker the best code and the facts from running it
   4. if that fails too and there is a bigger model, it gets one fresh try and one repair
 Checks are the given examples plus probes (probes.py): made-up situations where code may not crash or answer in the wrong shape.
+With `doubt` finished code gets a second look: plain code changes one detail at a time and a worker says which version the rule means (doubt.py).
 With `agree` = 2 or more, passing the checks is not enough: that many workers, each writing alone, must have code that does the same thing
 on every probe. While they differ more workers are asked, up to `width`. If they still differ the largest group wins, or with `judge` a
 worker is shown the one situation where the two largest groups part, what each does there, and says which one the rule means.
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 
 from slm.swarm.board import LEVELS, Board, rule_text
 from slm.swarm.checks import Probe, Report, check, describe_case
+from slm.swarm.doubt import second_reading
 from slm.swarm.model import Ledger, Model, Reply
 from slm.swarm.probes import COUNT, make_probes, slips
 from slm.swarm.referee import Referee
@@ -60,6 +62,7 @@ class SwarmConfig:
     judge: bool = False  # a worker settles what is left of a disagreement
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     solve: int = 0  # how many workers work out a case by themselves before code is changed because of it, 0 for none
+    doubt: int = 0  # answers in a row that must prefer a changed line before finished code gets it, 0 to not ask, see doubt.py
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
 
     def __post_init__(self) -> None:
@@ -191,6 +194,10 @@ class Swarm:
         code, ok = None, False
         try:
             best = await self._search(op, tried)
+            if self.cfg.doubt and best.ok:
+                best, waited = await second_reading(self.worker, self.ledger, op.fn, rule_text(op, self.brief), best,
+                                                    lambda src: self._run(op, src, "choose"), self.cfg.doubt, self.cfg.seed)
+                self.clock[op.fn] += waited
             code, ok = best.code, best.ok
             return UnitResult(op.fn, ok, code, best.stage, len(tried), best.report.facts())
         finally:
@@ -298,7 +305,8 @@ class Swarm:
         rep = await check(self.box, files, self.board.plan, cases, [self.probes[op.fn]] if op.fn in self.probes else None)
         if self.cfg.probe and not rep.broken:
             rep.misses += slips(self.board.plan, op, rule_text(op, self.brief), code)
-        self.board.learn(rep.facts())
+        if stage != "choose":
+            self.board.learn(rep.facts())
         return Candidate(code, rep, stage)
 
     # --- choosing ------------------------------------------------------------
