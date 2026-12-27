@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.reader import read_brief, settle, singular
+from slm.swarm.reader import named_by_routes, read_brief, settle, singular
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
@@ -26,13 +26,15 @@ calc <name> <thing> <one|all> <line number>    for a shared calculation, with th
 Types: text, int (whole number), number, bool (true or false), date, enum(a,b,c) (one of), ref(thing) (the id of a thing).
 Options: required, unique, readonly (set by the system), default X (starts as X), min N (at least), max N (at most).
 An input that is an id is int. Plain create, list and delete need no line.
+A thing that belongs to another, or is made for, by or at it, has a ref(thing) field named after it. What is needed or always given is required, also \
+when one sentence says so for several fields. What the system keeps, sets or changes is readonly.
 
 Example brief:
 1. A bike rental.
 2. Bike: name (text, required); daily (whole number, at least 0, starts as 0); free (true or false, starts as true, set by the system).
-3. Rental: bike (the id of a bike, required); size (one of small, large, starts as small); cost (whole number, starts as 0, set by the system).
+3. A rental is for one bike, which must be given. Its size is small or large, small if nobody says. The system keeps the cost, a whole number that is 0 at first.
 4. Shared calculation rent_price takes days (whole number, required). Returns daily times days for the bike.
-5. POST /api/bikes/{id}/rent takes days (whole number, required, at least 1). If the bike is not free answer 409. Create a rental with cost from rent_price.
+5. POST /api/bikes/{id}/rent is sent the days, 1 or more. If the bike is not free answer 409. Create a rental with cost from rent_price.
 6. GET /api/bikes/busy. List the bikes that are not free.
 Example plan:
 thing bike
@@ -150,13 +152,30 @@ async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, 
 
 
 def with_read(raw: dict, brief: list[str]) -> dict:
-    """What code read in the brief wins over what the manager wrote about the same line or thing."""
+    """What code read in the brief wins over what the manager wrote about the same line or thing. A route told in other words is certain too:
+    the manager only says what it takes. When the brief spells out its routes, any other operation was made up."""
     got = read_brief(brief)
+    new = named_by_routes(got, [e["name"] for e in raw["entities"]])
+    for e in raw["entities"]:
+        e["name"] = new.get(e["name"], e["name"])
+        e["fields"] = [re.sub(r"\bref\((\w+)\)", lambda m: f"ref({new.get(m.group(1), m.group(1))})", f) for f in e["fields"]]
+    for o in raw["operations"]:
+        o["entity"] = new.get(o["entity"], o["entity"])
     ops, _ = settle(got, brief)
     raw["entities"] = [{"name": n, "fields": f} for n, f in got.things.items()] + [e for e in raw["entities"] if singular(e["name"], list(got.things)) not in got.things]
     done = {o["lines"][0] for o in ops}
     names = {o["name"] for o in ops if o["kind"] == "helper"}
-    raw["operations"] = ops + [o for o in raw["operations"] if not done & set(o["lines"]) and not (o["kind"] == "helper" and o["name"] in names)]
+    mine = [o for o in raw["operations"] if not (o["kind"] == "helper" and o["name"] in names)]
+    things = [e["name"] for e in raw["entities"]]
+    told = []
+    for c in got.open:
+        same = [o for o in mine if o["kind"] != "helper" and o["name"] in (c["name"], f"{o['entity']}_{c['name']}")] or \
+               [o for o in mine if o["kind"] != "helper" and o["lines"] == c["lines"]]
+        told.append({k: v for k, v in c.items() if k != "things"} | {"entity": singular(c["things"], things), "inputs": same[0]["inputs"] if same else []})
+    text = " ".join(brief)
+    left = [o for o in mine if o["kind"] == "helper" and re.search(rf"\b{o['name']}\b", text)] if got.calls or got.open else \
+           [o for o in mine if not done & set(o["lines"])]
+    raw["operations"] = ops + told + left
     return raw
 
 
@@ -252,7 +271,7 @@ def _as_stated(o: Operation, brief: list[str]) -> Operation:
 def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
     """Facts the brief states outright are taken from the brief: an operation's route and the line it is on, whether it takes anything,
     the helpers it names, and which fields the system sets. A helper that stands for a line with a route of its own was made up."""
-    ops = []
+    ops, free = [], set(read_brief(brief).unread)  # lines told in other words may name what they take anywhere but in the answer
     for o in plan.operations:
         if o.kind == "helper":
             at = [i for i, x in enumerate(brief, 1) if re.search(rf"Shared calculation {o.name}\b", x)] or [i for i in o.lines if 1 <= i <= len(brief)]
@@ -265,7 +284,8 @@ def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
         lines = at[:1] or [1]
         text = brief[lines[0] - 1]
         named = re.search(ROUTE + "|Shared calculation ", text)
-        inputs = [f for f in o.inputs if re.search(rf"\btakes\b.*\b{f.split(' ')[0]}\b", text)] if named else o.inputs
+        said, after = (re.sub(r"\{[^{}]*\}", "", text), "") if lines[0] in free else (text, r"\btakes\b.*")
+        inputs = [f for f in o.inputs if re.search(rf"{after}\b{f.split(' ')[0]}\b", said)] if named else o.inputs
         ops.append(o.model_copy(update={"lines": lines, "inputs": inputs}))
     helpers = {o.name for o in ops if o.kind == "helper"}
     ops = [o.model_copy(update={"uses": sorted([h for h in helpers if h != o.fn and re.search(rf"\b{h}\b", brief[o.lines[0] - 1])]

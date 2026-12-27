@@ -28,6 +28,7 @@ class Read:
     calls: list[dict] = field(default_factory=list)
     calcs: list[dict] = field(default_factory=list)
     unread: list[int] = field(default_factory=list)  # numbers of the lines that were left over
+    open: list[dict] = field(default_factory=list)  # routes in those lines: certain, but what they take is told in other words
 
 
 def read_field(name: str, about: str) -> str | None:
@@ -76,41 +77,54 @@ def read_fields(text: str) -> tuple[list[str], str] | None:
     return (out, text[at:]) if out and re.match(r"\s*(?:\.|$)", text[at:]) else None
 
 
+def _call(m: re.Match, line: int) -> dict:
+    method, things, one, name = m.groups()
+    return {"name": name, "kind": "query" if method == "GET" else "action", "things": things, "on": "one" if one else "all", "lines": [line]}
+
+
 def read_brief(brief: list[str]) -> Read:
     got = Read()
     for i, line in enumerate(brief, 1):
-        calc = re.match(r"Shared calculation (\w+)", line)
-        routes = list(ROUTE.finditer(line))
-        if calc or routes:
-            start = calc or routes[0]
-            if start.start() > 0 or len(routes) > 1:  # told in other words, or two routes in one line
-                got.unread.append(i)
-                continue
-            rest, inputs = line[start.end():], []
-            if m := re.match(r":? takes ", rest):
-                fields = read_fields(rest[m.end():])
-                if fields is None:
-                    got.unread.append(i)
-                    continue
-                inputs = fields[0]
-            elif not re.match(r"\s*(?:\.|$)", rest):
-                got.unread.append(i)
-                continue
-            if calc:
-                got.calcs.append({"name": calc.group(1), "kind": "helper", "inputs": inputs, "lines": [i]})
-            else:
-                method, things, one, name = start.groups()
-                got.calls.append({"name": name, "kind": "query" if method == "GET" else "action", "things": things, "on": "one" if one else "all",
-                                  "inputs": inputs, "lines": [i]})
-        elif m := THING.match(line):
-            fields = read_fields(line[m.end():])
-            if fields is None or any(f.split(" ")[0] in RESERVED for f in fields[0]):
-                got.unread.append(i)
-            else:
-                got.things[m.group(1).lower().replace(" ", "_")] = fields[0]
-        else:
-            got.unread.append(i)
+        _read_line(got, i, line)
+    seen = {(c["name"], c["things"]) for c in got.calls}
+    for i in got.unread:
+        for c in (_call(m, i) for m in ROUTE.finditer(brief[i - 1])):
+            if (c["name"], c["things"]) not in seen:
+                seen.add((c["name"], c["things"]))
+                got.open.append(c)
     return got
+
+
+def _read_line(got: Read, i: int, line: str) -> None:
+    calc = re.match(r"Shared calculation (\w+)", line)
+    routes = list(ROUTE.finditer(line))
+    if calc or routes:
+        start = calc or routes[0]
+        if start.start() > 0 or len(routes) > 1:  # told in other words, or two routes in one line
+            got.unread.append(i)
+            return
+        rest, inputs = line[start.end():], []
+        if m := re.match(r":? takes ", rest):
+            fields = read_fields(rest[m.end():])
+            if fields is None:
+                got.unread.append(i)
+                return
+            inputs = fields[0]
+        elif not re.match(r"\s*(?:\.|$)", rest) or re.search(r"\b(?:send|sends|pass|is sent|are sent)\b", rest, re.IGNORECASE):
+            got.unread.append(i)
+            return
+        if calc:
+            got.calcs.append({"name": calc.group(1), "kind": "helper", "inputs": inputs, "lines": [i]})
+        else:
+            got.calls.append(_call(start, i) | {"inputs": inputs})
+    elif m := THING.match(line):
+        fields = read_fields(line[m.end():])
+        if fields is None or any(f.split(" ")[0] in RESERVED for f in fields[0]):
+            got.unread.append(i)
+        else:
+            got.things[m.group(1).lower().replace(" ", "_")] = fields[0]
+    else:
+        got.unread.append(i)
 
 
 def thing_of(calc: dict, brief: list[str], things: dict[str, list[str]]) -> str | None:
@@ -128,6 +142,17 @@ def thing_of(calc: dict, brief: list[str], things: dict[str, list[str]]) -> str 
 def singular(name: str, things: list[str]) -> str:
     """`raffles` where the table is `raffle`."""
     return next((x for x in things if name not in things and plural(x) == name), name)
+
+
+def named_by_routes(got: Read, things: list[str]) -> dict[str, str]:
+    """New names for things whose routes call them something shorter: `charging_station` is `station` when the routes say `/api/stations`."""
+    out = {}
+    for c in got.calls + got.open:
+        if singular(c["things"], things) not in things:
+            longer = [x for x in things if "_" in x and plural(x).endswith(f"_{c['things']}")]
+            if len(longer) == 1:
+                out[longer[0]] = next(x for i in range(len(longer[0])) if plural(x := longer[0][i:]) == c["things"])
+    return out
 
 
 def settle(got: Read, brief: list[str]) -> tuple[list[dict], bool]:

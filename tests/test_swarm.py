@@ -771,3 +771,12 @@ def test_another_model_plans_when_the_manager_can_not():
     assert run(make_plan(manager, brief, Ledger(), backup=backup)).operations[0].fn == "raffle_draw"
     with pytest.raises(PlanFailed):
         run(make_plan(manager, brief, Ledger()))
+
+
+def test_routes_told_in_other_words_come_from_the_brief_and_only_their_inputs_from_the_model():
+    brief = ["Cars.", "Charging stations have a name.", "POST /api/stations/{id}/start with the plate of a car. Return {id, plugs}.",
+             "GET /api/stations/busy?day= lists the busy ones."]
+    said = "thing charging_station\n  name text\nthing charge\n  station ref(charging_station)\ndo charging_station start one 3\n  plate text\n  plugs int\nask charge active all 4"
+    got = run(make_plan(scripted(lambda *a: said), brief, Ledger()))
+    assert [e.name for e in got.entities] == ["station", "charge"] and got.entities[1].fields == ["station ref(station)"]
+    assert [(o.fn, o.on, o.inputs) for o in got.operations] == [("station_start", "one", ["plate text"]), ("station_busy", "all", [])]
