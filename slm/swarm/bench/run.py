@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections import Counter
 from dataclasses import fields
 from pathlib import Path
 
@@ -141,7 +142,9 @@ def summary(rows: list[dict]) -> dict:
     units = [not v for r in rows for v in r["units"].values()]
     n = len(rows) or 1
     cases = {k: [sum(r[k][i] for r in rows if k in r) for i in (0, 1)] for k in ("cases", "cases_after")}
-    return {**cases, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
+    verdicts = Counter(k for r in rows for k, n in (r.get("verdicts") or {}).items() for _ in range(n))
+    missed = sum(bool(v) and bool((r["visible"] or {}).get(k)) for r in rows for k, v in r["units"].items())
+    return {**cases, "verdicts": dict(verdicts), "unseen": missed, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
             "tok_in": sum(r["tok_in"] for r in rows) / n, "tok_out": sum(r["tok_out"] for r in rows) / n,
             "critical": sum(r["critical_tok"] or r["tok_out"] for r in rows) / n, "calls": sum(r["calls"] for r in rows) / n}
 
@@ -150,7 +153,8 @@ def line(arm: str, model: str, rows: list[dict]) -> str:
     s = summary(rows)
     return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
             f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}"
-            + "".join(f"  {k.replace('_', ' ')} right {s[k][0]}/{s[k][1]}" for k in ("cases", "cases_after") if s[k][1]))
+            + "".join(f"  {k.replace('_', ' ')} right {s[k][0]}/{s[k][1]}" for k in ("cases", "cases_after") if s[k][1])
+            + f"  wrong but passed {s['unseen']}" + (f"  {s['verdicts']}" if s["verdicts"] else ""))
 
 
 def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
@@ -176,6 +180,7 @@ def failures(row: dict, code: int = 900) -> list[str]:
     if "plan" in row:
         brief = next(b for b in DEV + VALID + HELDOUT + FRESH if b.id == row["brief"])
         out += [f"   plan: {x}" for x in plan_differences(brief.plan(), BackendPlan.model_validate(row["plan"]))]
+    out += [f"   wrong case: {x[:400]}" for x in row.get("cases_after_wrong", [])]
     for fn, bad in row["units"].items():
         if bad:
             seen = (row.get("visible") or {}).get(fn)
