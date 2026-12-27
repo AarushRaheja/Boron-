@@ -51,9 +51,12 @@ class Brief:
     intro: str
     entities: dict[str, list[str]]
     ops: list[Op]
+    said: list[str] = field(default_factory=list)  # the same brief in free words, one line each for the title, every thing and every operation
 
     def lines(self) -> list[str]:
         """The numbered lines the manager and the workers point at."""
+        if self.said:
+            return list(self.said)
         out = [self.intro]
         for name, fields in self.entities.items():
             out.append(f"{name.replace('_', ' ').capitalize()}: " + "; ".join(_english(f) for f in fields) + ".")
