@@ -16,7 +16,7 @@ from slm.swarm.bench.run import plan_differences
 from slm.swarm.bench.valid import VALID
 from slm.swarm.board import rule_text
 from slm.swarm.checks import check
-from slm.swarm.doubt import CHOOSE_SYSTEM
+from slm.swarm.doubt import CHOOSE_SYSTEM, doubts
 from slm.swarm.engine import JUDGE_SYSTEM, Swarm, SwarmConfig, build_probes
 from slm.swarm.manager import (
     make_plan,
@@ -31,7 +31,7 @@ from slm.swarm.manager import (
     write_examples,
 )
 from slm.swarm.model import Ledger, Model, ModelUnavailable
-from slm.swarm.probes import answer_keys, id_as_text, one_answer, row_as_id, shape_miss, slips, stale, unanswered
+from slm.swarm.probes import answer_keys, id_as_text, one_answer, row_as_id, shape_miss, slips, stale, unanswered, wrong_record
 from slm.swarm.referee import SOLVE_SYSTEM
 from slm.swarm.sandbox import Sandbox, SandboxUnavailable
 from slm.swarm.scaffold import TENANT_SQL, project_files
@@ -424,6 +424,17 @@ def test_one_dict_is_wanted_unless_the_rule_sounds_like_several():
     assert one_answer(gym, pick) and answer_keys(pick) == ["picked"]
     assert "one dict" in shape_miss(["done"], [{"done": 1}], True) and not shape_miss(["done"], [{"done": 1}])
     assert row_as_id("Return {task, left}: the task's id", {"task": {"id": 1}}) and not row_as_id("Return {task}: the task", {"task": {"id": 1}})
+
+
+def test_the_record_the_rule_asks_for_is_the_answer():
+    assert "the answer must be the member itself" in wrong_record(GYM, "POST /x. Add a booking, and return the member.", {"id": 1, "member": 1})
+    assert not wrong_record(GYM, "POST /x. Add a booking, and return the member.", {"id": 1, "name": "al", "credits": 1})
+    assert not wrong_record(GYM, "POST /x. Return the member's name.", "al")
+
+
+def test_two_ends_of_a_span_are_doubted_together():
+    code = "async def f(db, a, b):\n    for x in await db.find('stays'):\n        if x['a'] <= b and x['b'] >= a:\n            return False\n    return True"
+    assert "if x['a'] < b and x['b'] > a: return False" in [d.now for d in doubts(code)]
 
 
 def test_an_id_where_a_name_belongs_is_seen():

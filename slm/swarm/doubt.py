@@ -68,6 +68,10 @@ def _changes(node: ast.AST) -> Iterator[tuple[str, ast.AST]]:
         for i in range(len(node.values)):
             rest = node.values[:i] + node.values[i + 1:]
             yield "condition", rest[0] if len(rest) == 1 else ast.BoolOp(node.op, rest)
+        limits = [isinstance(v, ast.Compare) and len(v.ops) == 1 and type(v.ops[0]) in FLIP for v in node.values]
+        if sum(limits) > 1:  # two spans that may touch: both ends move together or the reading makes no sense
+            yield "limit", ast.BoolOp(node.op, [ast.Compare(v.left, [FLIP[type(v.ops[0])]()], v.comparators) if x else v
+                                                for v, x in zip(node.values, limits, strict=True)])
     if isinstance(node, ast.Call):
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
         if name == "find":

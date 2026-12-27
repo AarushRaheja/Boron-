@@ -148,6 +148,16 @@ def row_as_id(rule: str, body: object) -> str:
     return ""
 
 
+def wrong_record(plan: BackendPlan, rule: str, body: object) -> str:
+    """The rule ends with "return the habit", and the answer is the tick that was added last."""
+    for e in plan.entities:
+        if re.search(rf"\breturns? the {re.escape(e.name.replace('_', ' '))}(?=[.,;]|$)", rule, re.IGNORECASE):
+            gone = [f.name for f in e.parsed() if not isinstance(body, dict) or f.name not in body]
+            if gone:
+                return f"the answer must be the {e.name} itself, with {', '.join(gone[:3])}"
+    return ""
+
+
 def id_as_text(plan: BackendPlan, body: object) -> str:
     """An answer whose name is a number holds the id of a member, not the member's name."""
     kinds: dict[str, set[str]] = {}
