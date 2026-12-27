@@ -64,13 +64,14 @@ async def main(file: str, arm: str, worker: str, url: str) -> None:
             right["that matter"] += len(some)
             if not some:
                 return
-            votes = []
+            votes, said = [], []
             for turn in range(4):
                 prompt, letters = choose_prompt(rule, some, turn)
                 r = await model.ask(CHOOSE_SYSTEM, prompt, seed=turn, temperature=0.7 if turn > 1 else 0.0, max_tokens=80 * len(some))
                 if turn < 2:
                     tokens["choose in"] += r.tok_in
                     tokens["choose out"] += r.tok_out
+                said.append(f"{''.join(letters)} {r.text[:400]!r}")
                 votes.append([c == x for c, x in zip(read_choices(r.text, len(some)), letters, strict=True)])
             for i, d in enumerate(some):
                 fixed = await passes(d.code)
@@ -81,7 +82,7 @@ async def main(file: str, arm: str, worker: str, url: str) -> None:
                 right[f"{truth}: 4 of 4 change"] += all(v)
                 right[f"{truth}: total"] += 1
                 if truth == "change" or (v[0] and v[1]):
-                    lines.append(f"{truth} {op.fn} {d.kind} {[int(x) for x in v]}\n    {d.was[:150]}\n    {d.now[:150]}")
+                    lines.append(f"{truth} {op.fn} {d.kind} {[int(x) for x in v]}\n    {d.was[:150]}\n    {d.now[:150]}" + "\n    ".join(["", *said[:2]]) * (truth == "change" or i + len(lines) < 3))
 
         jobs = []
         for row in rows:

@@ -1,8 +1,3 @@
-swarm level=board together=true drafts=3 width=1 repairs=3
 swarm level=board together=true drafts=3 width=1 repairs=3 tests=none
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model manager=trained
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model manager=trained solve=3
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model manager=trained solve=3 complete=true
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model tester=worker
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model tester=worker solve=3 complete=true
-swarm level=board together=true drafts=3 width=1 repairs=3 tests=model tester=worker solve=1 complete=true
+swarm level=board together=true drafts=3 width=1 repairs=3 tests=none doubt=2
+mono width=1 repairs=3 tests=none
