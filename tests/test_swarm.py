@@ -12,7 +12,8 @@ from slm.swarm.bench.core import grade, reference_files
 from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
-from slm.swarm.bench.run import plan_differences, paired
+from slm.swarm.baselines import mono
+from slm.swarm.bench.run import paired, plan_differences
 from slm.swarm.bench.valid import VALID
 from slm.swarm.board import rule_text
 from slm.swarm.checks import check
@@ -279,6 +280,21 @@ def test_today_as_a_variable_name_still_works():
 def test_unusable_replies_say_what_is_wrong(src, why):
     with pytest.raises(BadCode, match=re.escape(why)):
         body(src)
+
+
+def test_a_repair_of_one_function_keeps_the_others_of_a_single_agent(needs_sandbox):
+    """Without test cases an answer that held only one function had the fewest misses, so the baseline lost whole apps it had already solved."""
+    gold = SHOP.gold()
+    bad = {**gold, "order_pay": "async def order_pay(db, order):\n    return 1 / 0"}
+
+    def answer(system, user, seed):
+        return "```python\n" + (gold["order_pay"] if "Your last version" in user else "\n".join(bad.values())) + "\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            code, _ = await mono(scripted(answer), box, SwarmConfig(width=1, repairs=1), SHOP.plan(), SHOP.lines(), {}, Ledger())
+            assert (await grade(box, SHOP, project_files(SHOP.plan(), code))).works
+    run(go())
 
 
 def test_finished_code_gets_the_reading_the_rule_means(needs_sandbox):
