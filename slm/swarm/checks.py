@@ -13,7 +13,7 @@ from typing import Any
 import asyncpg
 import httpx
 
-from slm.swarm.probes import answer_keys, id_as_text, shape_miss
+from slm.swarm.probes import answer_keys, id_as_text, one_answer, row_as_id, shape_miss
 from slm.swarm.sandbox import App, AppBroken, Sandbox
 from slm.swarm.scaffold import q
 from slm.swarm.spec import BackendPlan, Example, Field, Operation
@@ -258,7 +258,7 @@ def _plain(v: Any) -> Any:
 
 
 async def run_probe(app: App, plan: BackendPlan, probe: Probe, rep: Report, headers: dict, owner: int) -> None:
-    keys, bad = answer_keys(probe.rule), {}
+    keys, single, bad = answer_keys(probe.rule), one_answer(probe.op, probe.rule), {}
     for ex in probe.cases:
         try:
             status, body = await call(app, plan, probe.op, ex, headers, owner)
@@ -269,7 +269,7 @@ async def run_probe(app: App, plan: BackendPlan, probe: Probe, rep: Report, head
         if status == 500:
             why = f"it crashed with {body['crash']}" if isinstance(body, dict) and "crash" in body else ""
         elif status < 300:
-            why = shape_miss(keys, body) or id_as_text(plan, body)
+            why = shape_miss(keys, body, single) or row_as_id(probe.rule, body) or id_as_text(plan, body)
         if why:  # one fact for each kind of trouble, told with the smallest situation that shows it
             text = f"With {describe_case(probe.op, ex)}: {why}"
             bad[why] = min(bad.get(why, text), text, key=len)

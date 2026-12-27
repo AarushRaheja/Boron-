@@ -3,6 +3,7 @@
 Nobody knows the right answer to a probe, so it can't say that code is right. It can say four other things without a model:
   crash   no rule asks for a crash. Mostly an optional column that is empty.
   slip    the rule says "Take price from credits" and the code never writes either field, or it adds the same row twice.
+          Or it names status 409 for two cases and the code raises it for one, or the answer has a value from before an update.
   shape   a rule that says {shop, spent} wants those keys, and the answer doesn't have them.
   differ  two workers read the same rule and their code does different things here, so at least one of them is wrong.
 """
@@ -20,10 +21,28 @@ from slm.swarm.spec import BackendPlan, Entity, Example, Field, Operation, Relat
 COUNT = 12
 
 
+KEYS = r"(?<!/)\{\s*(\w+(?:\s*,\s*\w+)*)\s*\}"
+
+
 def answer_keys(rule: str) -> list[str]:
-    """The keys a rule names for its answer, as in `Return {done, days}`. Nothing when it names none or several sets."""
-    found = re.findall(r"(?<!/)\{\s*(\w+(?:\s*,\s*\w+)*)\s*\}", rule)
-    return [k.strip() for k in found[0].split(",")] if len(found) == 1 else []
+    """The keys a rule names for its answer, as in `Return {done, days}`. Nothing when it names none or several sets, except when the second
+    describes the items of a list under the first, as in `{picked}, a list of {shelf, qty}`."""
+    found = re.findall(KEYS, rule)
+    inner = re.search(KEYS + r",? (?:which is )?an? list of " + KEYS, rule)
+    return [k.strip() for k in found[0].split(",")] if len(found) == 1 or (len(found) == 2 and inner) else []
+
+
+SEVERAL = re.compile(r"\b(?:each|every|all|list|per|those|first|rows|records)\b", re.IGNORECASE)
+
+
+def one_answer(op: Operation, rule: str) -> bool:
+    """The keys a rule names belong to one dict, not to every item of a list. Only said when nothing in the rule sounds like several."""
+    said = rule.partition(". ")[2]
+    if re.search(KEYS + r",? (?:which is )?an? list of " + KEYS, said):
+        return True
+    start = re.search(KEYS, said)
+    sentence = said[said.rfind(". ", 0, start.start()) + 1:] if start else ""
+    return bool(start) and op.on == "one" and not SEVERAL.search(sentence.partition(". ")[0])
 
 
 CHANGE = re.compile(r"(?:take\b(?! from\b).*\bfrom|set|add|give|subtract|deduct|increase|decrease|reduce|raise|lower|put)\b(?! up)", re.IGNORECASE)
@@ -40,10 +59,11 @@ def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
         for x in (n.left, n.right) if isinstance(n, ast.BinOp) else ():
             if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and kinds.get(x.slice.value) == {"ref"}:
                 return [f"{ast.unparse(x)} is the id of a record, not an amount: get the record and calculate with its column"]
+    out = [f"the rule has {told} case{'s' * (told > 1)} that answer{'s' * (told == 1)} {status}, the code raises Fail({status}, ...) for {coded}"
+           for status, told, coded in unanswered(rule, tree)] + stale(tree)
     if op.method != "POST":
-        return []
+        return out[:2]
     calls = calls_in(tree, "insert") + calls_in(tree, "update")
-    out = []
     if not any(k.arg is None for c in calls for k in c.keywords):
         written = {k.arg for c in calls for k in c.keywords}
         for part in re.split(r"[.;,]\s+|\s+and\s+|\s+then\s+", rule):
@@ -59,13 +79,55 @@ def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
     return out[:2]
 
 
+def unanswered(rule: str, tree: ast.AST) -> list[tuple[str, int, int]]:
+    """The error statuses a rule names more often than the code raises them: a condition the worker forgot. Conditions joined with `or` count one by one."""
+    coded: dict[object, int] = {}
+
+    def walk(node: ast.AST, ways: int) -> None:
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args and isinstance(node.exc.args[0], ast.Constant):
+            coded[node.exc.args[0].value] = coded.get(node.exc.args[0].value, 0) + ways
+        if isinstance(node, ast.If):
+            both = len(node.test.values) if isinstance(node.test, ast.BoolOp) else 1
+            for part, n in ((node.body, both), (node.orelse, 1)):
+                for x in part:
+                    walk(x, n)
+        else:
+            for x in ast.iter_child_nodes(node):
+                walk(x, ways)
+
+    walk(tree, 1)
+    told = re.findall(r"\b4\d\d\b", rule.partition(". ")[2])
+    return [(s, told.count(s), coded.get(int(s), 0)) for s in dict.fromkeys(told) if told.count(s) > coded.get(int(s), 0)]
+
+
+def stale(tree: ast.AST) -> list[str]:
+    """`return {"balance": card["balance"]}` after the update that changed it: the row in hand still has the value from before."""
+    changed: dict[tuple[str, str], int] = {}
+    for c in calls_in(tree, "update"):
+        if len(c.args) == 2 and isinstance(c.args[1], ast.Subscript) and isinstance(c.args[1].value, ast.Name):
+            for k in c.keywords:
+                changed[(c.args[1].value.id, k.arg)] = c.lineno
+    again = [(n.id, n.lineno) for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    out = []
+    for r in ast.walk(tree):
+        for v in r.value.values if isinstance(r, ast.Return) and isinstance(r.value, ast.Dict) else ():
+            if isinstance(v, ast.Subscript) and isinstance(v.value, ast.Name) and isinstance(v.slice, ast.Constant):
+                name, col = v.value.id, v.slice.value
+                at = changed.get((name, col))
+                if at and at < r.lineno and not any(n == name and at <= line <= r.lineno for n, line in again):
+                    out.append(f"{ast.unparse(v)} in the answer is still the value from before the update, use the new one")
+    return out
+
+
 def calls_in(node: ast.AST, method: str) -> list[ast.Call]:
     return [n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == method
             and isinstance(n.func.value, ast.Name) and n.func.value.id == "db"]
 
 
-def shape_miss(keys: list[str], body: object) -> str:
+def shape_miss(keys: list[str], body: object, single: bool = False) -> str:
     """What is wrong with the shape of a successful answer, or nothing."""
+    if keys and single and isinstance(body, list):
+        return f"the answer must be one dict with the keys {', '.join(keys)}, not a list"
     rows = body if isinstance(body, list) else [body]
     for row in rows if keys else []:
         if not isinstance(row, dict):
@@ -74,6 +136,15 @@ def shape_miss(keys: list[str], body: object) -> str:
         gone = [k for k in keys if k not in row]
         if gone:
             return f"the answer must have {', '.join(map(repr, gone))}, it has {', '.join(map(repr, row))}"
+    return ""
+
+
+def row_as_id(rule: str, body: object) -> str:
+    """The rule says `{task, progress}: the task's id`, and the answer has the whole record there."""
+    for row in body if isinstance(body, list) else [body]:
+        for k, v in row.items() if isinstance(row, dict) else ():
+            if isinstance(v, dict) and re.search(rf"\b{re.escape(k)}(?:'s id\b| \(its id\))", rule):
+                return f"{k!r} must be the id, the answer has the whole record there"
     return ""
 
 
