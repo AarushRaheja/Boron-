@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.."
 export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH
 unset PYTHONPATH
 port=$1 model=$2 out=$3; shift 3
+for at in "http://localhost:$port" "${MANAGER_URL:-http://localhost:$port}"; do until curl -sf "$at/health" >/dev/null; do sleep 5; done; done
 mapfile -t lines
 arms=()
 for s in "${@:-0}"; do for a in "${lines[@]}"; do [ -n "$a" ] && arms+=(--arm "$a seed=$s"); done; done
