@@ -28,10 +28,24 @@ MOST = 8  # pairs in one question
 FLIP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt}
 
 CHOOSE_SYSTEM = """You are given one rule of a backend and pairs of lines that differ in one detail. For each pair, find the words of the rule \
-that decide it and say which line does what they say. A line `if ...: raise Fail(409)` refuses the request when its condition is true. \
-db.find returns the rows where the columns equal the values, or every row when none are given.
-Answer with one short line for each pair and nothing else:
-1: "<the words of the rule>" so <what must happen>. A"""
+that decide it, say what they ask for in the case where the two lines differ, and choose the line that does it. A line `if ...: raise Fail(409)` \
+refuses the request when its condition is true. db.find returns the rows where the columns equal the values, or every row when none are given.
+Write one line for each pair and nothing else. Every line ends with -> A or -> B.
+
+Example rule: "Lends copies of a book. If copies is more than the book's stock answer 409. Return the book's open loans, newest first."
+Pair 1
+A: if copies >= book['stock']: raise Fail(409, 'too few')
+B: if copies > book['stock']: raise Fail(409, 'too few')
+Pair 2
+A: loans = await db.find('loans', book=book['id'], open=True)
+B: loans = await db.find('loans', book=book['id'])
+Pair 3
+A: return sorted(loans, key=lambda x: x['day'])
+B: return sorted(loans, key=lambda x: x['day'], reverse=True)
+Answer:
+1: "more than the book's stock": copies equal to the stock is not more, so it is allowed. -> B
+2: "the book's open loans": loans that are not open are left out. -> A
+3: "newest first": the latest day comes first. -> B"""
 
 
 @dataclass
@@ -123,7 +137,7 @@ def read_choices(text: str, count: int) -> list[str]:
     """The letter chosen for each pair, empty where there is none."""
     out = [""] * count
     for line in text.splitlines():
-        m = re.match(r"\W*(?:Pair\s+)?(\d+)\W.*?\b([AB])\W*$", line.strip())
+        m = re.match(r"\W*(?:Pair\s+)?(\d+)\W.*\b([AB])\W*$", line.strip())
         if m and 1 <= int(m.group(1)) <= count:
             out[int(m.group(1)) - 1] = m.group(2)
     return out

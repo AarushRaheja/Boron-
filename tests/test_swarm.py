@@ -290,7 +290,7 @@ def test_finished_code_gets_the_reading_the_rule_means(needs_sandbox):
         if system == CHOOSE_SYSTEM:
             pairs = re.findall(r"Pair (\d+)\nA: (.*)\nB: (.*)", user)
             # always A where it has no idea, which changes nothing: the pair is the other way round the second time
-            return "\n".join(f'{n}: "x" so y. {"B" if "<= below" in a else "A"}' for n, a, _ in pairs)
+            return "\n".join(f'{n}: "x": y. -> {"B" if "<= below" in a else "A"}' for n, a, _ in pairs)
         return "```python\n" + "\n".join(wrong[f] for f in re.findall(r"^async def (\w+)", user, re.MULTILINE)) + "\n```"
 
     async def go():
