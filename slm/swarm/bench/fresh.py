@@ -1,5 +1,5 @@
-"""Held-out briefs, second set. Written before anything was scored on them, for one final comparison. Never read a failure here: once one is
-looked at, its brief belongs with the tuning ones. The first ten are here, the other ten in fresh_more.py."""
+"""Held-out briefs, second set. Written before anything was scored on them, and scored once (docs/results/2026-12-27-swarm-without-tests.md).
+Their failures were read after that, so they are tuning briefs now: the next claim needs new ones. The first ten are here, the other ten in fresh_more.py."""
 
 from slm.swarm.bench.core import Brief, E, Op, T, eq
 

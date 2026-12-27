@@ -22,7 +22,7 @@ picture.
 ## Not done yet
 
 - **Swarm:** most apps from a new brief still have a wrong endpoint, and the swarm has no proven lead over a single agent. About 17 of 60 endpoints
-  pass every check and are wrong. Tests written by small models did not help and are off. Workers run untrained: training
+  pass every check and are wrong. Four of the 20 apps fail because the plan breaks, which is the next thing to fix. Tests written by small models did not help and are off. Workers run untrained: training
   on our answers made them worse on new briefs, and training on their own passing answers is built but untried.
 
 - **No trained specialists for the web-project task.** The repo's own checklist (README) still has

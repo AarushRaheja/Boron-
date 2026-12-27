@@ -46,9 +46,33 @@ What this says:
 - **The tuning briefs flattered it.** The same settings get 67 and 64 of 75 there from the brief alone. The new checks were written while
   looking at those failures.
 
-How far to trust it: the failures have not been read, so why these apps are harder is not known. They may simply ask for more, or some briefs
-may be less clear than we think. Our reference code passes them all, but the same author wrote both. No version of this swarm has been
-scored on both sets under equal terms, so don't compare 11/60 with yesterday's 8/18.
+How far to trust it: our reference code passes every brief, but the same author wrote both. No version of this swarm has been scored on both sets
+under equal terms, so don't compare 11/60 with yesterday's 8/18. The three seeds are close to being one run: with the plan given, 48 of
+the 65 failures are the same 16 endpoints failing in all three.
+
+## Why the new apps fail
+
+Read after the scoring, so these 20 are tuning briefs from now on. Each failure was compared with its rule by hand and given one main cause. No
+rule turned out to be unclear.
+
+From the brief alone, 92 of 180 endpoints are wrong:
+
+- **36 because the plan broke.** Four apps (blood bank, car charging, lost and found, raffle) lose all three endpoints in every run. The raffle
+  plan says `raffles` where the table is `raffle`, the charging plan lists a field twice, the lost and found plan has no tables, and the
+  blood bank plan mixes up a table and an endpoint. Asking the manager again, up to three tries, does not repair them.
+- **56 because the code is wrong**, though the plan was fine.
+
+With our plan given, 65 of 180 are wrong, all in the code:
+
+| cause | endpoints | example |
+|---|---|---|
+| The rule is misread | 26 | "sheets of all waiting jobs before it" also counts the job itself |
+| A step or condition is left out | 16 | works out the stamps that are left and never stores them |
+| A database call or column that doesn't exist | 12 | `db.find("bags", expires__gte=day)` |
+| The order asked for is ignored | 11 | "{name, last} by name" comes back in id order |
+
+**Why more workers don't help:** 13 of the 60 endpoints failed in all 21 runs, for the swarm and the single agent alike, mostly with the same wrong
+answer. It is one model making one mistake several times.
 
 ## What was tried on the 21 old briefs
 
@@ -92,9 +116,13 @@ The climbing gym still builds from its brief: 5 calls, 4,699 tokens in and 2,740
 
 ## Next
 
-Read the failures on the new briefs, which turns them into tuning briefs, and sort them into unclear brief, wrong plan and wrong code. Until
-that is done, more checks or more workers are guesses.
+1. **Never lose an app to a broken plan.** Fix a plural name or a repeated field in plain code, and ask only for the broken part again. With a
+   correct plan those four apps get 28 of their 36 endpoints right, so this is worth up to 28 of 180. It is the largest single cause and the
+   cheapest to fix.
+2. **Three more free checks:** an input or worked-out value that is never used, a column or state the rule names that the code never does, and
+   "by name" without any sorting. By reading, they would point at about 23 of the 65. Pointing at a mistake is not fixing it, so measure.
+3. New held-out briefs before the next claim.
 
 ## Reproduce
 
-`slm/swarm/kaggle_fresh.sh` with `fresh_arms.txt`, after `kaggle_serve.sh`.
+`slm/swarm/kaggle_fresh.sh` with `fresh_arms.txt`, after `kaggle_serve.sh`. `slm swarm missed FILE` lists the failures per endpoint.

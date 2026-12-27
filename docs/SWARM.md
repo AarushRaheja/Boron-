@@ -99,10 +99,10 @@ that learned from our answers made workers worse on new briefs, so workers run u
 
 ## The benchmark
 
-21 briefs for tuning (`bench/dev.py`, `bench/valid.py`, `bench/heldout.py`) and 20 held out (`bench/fresh.py`, `bench/fresh_more.py`). A project
+41 briefs (`bench/dev.py`, `valid.py`, `heldout.py`, `fresh.py`, `fresh_more.py`), all for tuning now. A project
 works only if every operation passes its hidden tests and the basic endpoints, sign-in and isolation tests pass too. The reference code
-passes all 41; an empty project passes no operation. Workers see a few public cases or none, never the hidden tests. The 20 were scored once,
-with settings frozen on the 21, and their failures have not been read. Score them again only for a new claim, and write new ones after that.
+passes all 41; an empty project passes no operation. Workers see a few public cases or none, never the hidden tests. The last 20 were scored once,
+with settings frozen on the 21, and their failures were read afterwards. Write new briefs before the next claim.
 `slm swarm compare` says how sure a difference between two arms is.
 
 Results: [2026-12-27, without written tests](results/2026-12-27-swarm-without-tests.md) and [2026-12-26, how many workers and how much talk](results/2026-12-26-backend-swarm.md). The `kaggle*.sh` scripts reproduce them on Kaggle.
