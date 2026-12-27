@@ -166,6 +166,8 @@ class Swarm:
     async def _draft_all(self, n: int) -> tuple[dict[str, str], int]:
         """One call that writes every operation."""
         plan, cfg = self.board.plan, self.cfg
+        if not plan.operations:  # the manager found no rules in the brief
+            return {}, 0
         r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else SYSTEM, whole_prompt(plan, self.brief) + NOTES * cfg.notes, seed=cfg.seed + n,
                                   temperature=cfg.temperature if n else 0.0, max_tokens=cfg.max_tokens * len(plan.operations))
         self.ledger.add("together", "", self.worker.name, r)

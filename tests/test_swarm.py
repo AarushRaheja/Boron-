@@ -297,6 +297,18 @@ def test_a_repair_of_one_function_keeps_the_others_of_a_single_agent(needs_sandb
     run(go())
 
 
+def test_a_plan_without_rules_costs_nothing_and_stops_nothing(needs_sandbox):
+    """One such plan ended a whole benchmark run: 700 tokens for each of 0 rules is a request servers refuse."""
+    plan = SHOP.plan().model_copy(update={"operations": []})
+
+    async def go():
+        async with Sandbox() as box:
+            s = Swarm(scripted(lambda *a: 1 / 0), box, SwarmConfig(together=True, drafts=3))
+            assert (await s.build(plan, SHOP.lines(), {})).code == {}
+            assert await mono(scripted(lambda *a: 1 / 0), box, SwarmConfig(), plan, SHOP.lines(), {}, Ledger()) == ({}, 0)
+    run(go())
+
+
 def test_finished_code_gets_the_reading_the_rule_means(needs_sandbox):
     """`<=` for "less than" passes every check that doesn't know the answer. The worker is asked about that one line and only then it changes."""
     wrong = {**SHOP.gold(), "product_low_stock": """async def product_low_stock(db, below):

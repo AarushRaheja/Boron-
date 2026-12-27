@@ -38,6 +38,8 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
                ledger: Ledger) -> tuple[dict[str, str], int]:
     """Best of `width` whole answers, then repairs. Operations are kept one by one, so it gets partial credit too.
     Also returns the tokens on its longest chain of calls: the extra answers are written at the same time."""
+    if not plan.operations:
+        return {}, 0
     base = whole_prompt(plan, brief) + NOTES * cfg.notes
     cases = [(op, ex) for op in plan.operations for ex in examples.get(op.fn, [])]
 
