@@ -16,10 +16,11 @@ URL = typer.Option("http://127.0.0.1:8080", help="OpenAI-compatible server (llam
 @app.command()
 def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Where to write the project."),
           worker: str = typer.Option("worker", help="Model name of the workers."), url: str = URL,
-          manager: str = typer.Option("", help="Model that plans and writes the checks. Default: the worker."),
+          manager: str = typer.Option("", help="Model that plans. Default: the worker."),
           manager_url: str = typer.Option("", help="Its server. Default: the workers' server."),
           bigger: str = typer.Option("", help="Model for what the workers can't solve."), bigger_url: str = "",
           drafts: int = typer.Option(3, help="Drafts of the whole project, 0 to give every operation its own worker from the start."),
+          tests: bool = typer.Option(False, help="The manager also writes test cases. Costs about five times the tokens and small models gain nothing from it."),
           width: int = 1, level: str = "board", repairs: int = 3,
           trained: bool = typer.Option(False, help="The workers use a LoRA made by `slm swarm train`."),
           manager_trained: bool = typer.Option(False, help="So does the manager.")) -> None:
@@ -37,8 +38,8 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
         b = Model(bigger, bigger_url or url) if bigger else None
         plan = await make_plan(m, lines, ledger, trained=manager_trained)
         typer.echo(f"Plan: {len(plan.entities)} tables, {len(plan.operations)} operations")
-        got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger, manager_trained, w) for o in plan.operations])
-        cases = {o.fn: x for o, x in zip(plan.operations, got, strict=True)}
+        got = await asyncio.gather(*[write_examples(m, plan, o, lines, ledger, manager_trained, w) for o in plan.operations if tests])
+        cases = {o.fn: x for o, x in zip(plan.operations, got, strict=False)}
         async with Sandbox() as box:
             cfg = SwarmConfig(width=width, level=level, repairs=repairs, trust_examples=False, trained=trained,
                               together=drafts > 0, drafts=max(drafts, 1))
@@ -46,12 +47,15 @@ def build(brief: Path, out: Path = typer.Option(Path("out/swarm/app"), help="Whe
             res = await swarm.build(plan, lines, cases)
         for u in res.units.values():
             n = len(swarm.examples.get(u.fn, []))
-            word = "FAIL" if not u.ok else "ok  " if n else "ran "  # it ran without crashing, but nothing says the answer is right
-            typer.echo(f"  {word} {u.fn} ({u.stage}, {u.tries} tries, {n} checks)")
+            word = "FAIL" if not u.ok else "ok  " if n else "ran "  # it passed the free checks, but no test case says the answer is right
+            typer.echo(f"  {word} {u.fn} ({u.stage}, {u.tries} tries, {n} test cases)")
             for f in u.facts[:2]:
                 typer.echo(f"       {f}")
-        if loose := [u.fn for u in res.units.values() if u.ok and not swarm.examples.get(u.fn)]:
+        if tests and (loose := [u.fn for u in res.units.values() if u.ok and not swarm.examples.get(u.fn)]):
             typer.echo(f"Read these yourself, no usable test case was left for them: {', '.join(loose)}")
+        if not tests:
+            typer.echo("No test cases were written: every rule was run on made-up situations, which finds crashes, forgotten steps and wrong shapes, "
+                       "not every wrong number.")
         write_project(res.files, out)
         typer.echo(f"{len(ledger.calls)} calls, {ledger.total('tok_in'):.0f} tokens in, {ledger.total('tok_out'):.0f} out. Project: {out}")
         return res.ok

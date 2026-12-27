@@ -59,6 +59,8 @@ def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
         for x in (n.left, n.right) if isinstance(n, ast.BinOp) else ():
             if isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and kinds.get(x.slice.value) == {"ref"}:
                 return [f"{ast.unparse(x)} is the id of a record, not an amount: get the record and calculate with its column"]
+    if any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "isinstance" and "dict" in ast.unparse(n.args[-1]) for n in ast.walk(tree) if getattr(n, "args", None)):
+        return ["a column never holds a record, so isinstance(..., dict) is always false and skips the work: load the record with db.get"]
     out = [f"the rule has {told} case{'s' * (told > 1)} that answer{'s' * (told == 1)} {status}, the code raises Fail({status}, ...) for {coded}"
            for status, told, coded in unanswered(rule, tree)] + stale(tree)
     if op.method != "POST":
@@ -144,7 +146,7 @@ def row_as_id(rule: str, body: object) -> str:
     for row in body if isinstance(body, list) else [body]:
         for k, v in row.items() if isinstance(row, dict) else ():
             if isinstance(v, dict) and re.search(rf"\b{re.escape(k)}(?:'s id\b| \(its id\))", rule):
-                return f"{k!r} must be the id, the answer has the whole record there"
+                return f"{k!r} must be only the id, a number. The answer has the whole record there: write its ['id']"
     return ""
 
 

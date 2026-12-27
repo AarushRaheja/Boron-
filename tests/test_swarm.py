@@ -404,6 +404,12 @@ def test_a_forgotten_change_and_a_double_insert_are_seen_in_the_code():
     assert "1 case that answers 402, the code raises Fail(402, ...) for 0" in slips(GYM, op, GYM_RULE, first + pay + add)[0]
 
 
+def test_a_crash_may_not_be_hidden_by_skipping_the_work():
+    """A repair that did this passed every check, and the total of an order was always 0."""
+    code = "async def order_total(db, order):\n    p = order['x']\n    return p['price'] if isinstance(p, dict) else 0"
+    assert "load the record with db.get" in slips(SHOP.plan(), SHOP.plan().operations[0], "Shared calculation order_total. Returns it.", code)[0]
+
+
 def test_every_case_a_rule_gives_an_error_needs_its_own_condition():
     rule = "POST /x. A finished one is 409. An unknown item is 404. Twice is 409."
     one = "async def f(db, x, y):\n    if x['done']:\n        raise Fail(409, '')\n    if y is None or y['x'] != x['id']:\n        raise Fail(404, '')\n"
