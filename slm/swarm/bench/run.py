@@ -62,6 +62,7 @@ def parse_arm(text: str) -> tuple[str, SwarmConfig, dict[str, str]]:
 
 async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: Model, bigger: Model | None) -> dict:
     kind, cfg, extra = parse_arm(arm)
+    worker = worker.thinking(int(extra["think"])) if "think" in extra else worker
     lines, ledger, t0 = brief.lines(), Ledger(), time.time()
     row = {"arm": arm, "brief": brief.id, "worker": worker.name, "manager": (worker if extra.get("planner") == "worker" else manager).name if "plan" in extra else None,
            "bigger": bigger.name if bigger and extra.get("escalate") else None}

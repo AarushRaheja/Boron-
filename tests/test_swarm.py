@@ -799,3 +799,21 @@ def test_free_words_give_the_link_a_model_forgot_and_no_field_they_never_mention
     fields = lambda text: [e.fields for e in run(make_plan(scripted(lambda *a: text), brief, Ledger())).entities]
     assert fields(said.replace("  bag ref(bag)\n", "")) == [["name text required"], ["expiry date required", "donor ref(donor) required"]]
     assert fields(said)[1] == ["expiry date required"]  # not both ways: neither could be created first
+
+
+def test_a_thinking_model_answers_after_its_reasoning_or_is_asked_to_answer_at_once():
+    asked = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        asked.append((body["max_tokens"], body["chat_template_kwargs"]["enable_thinking"]))
+        long = "long" in body["messages"][1]["content"] and body["chat_template_kwargs"]["enable_thinking"]
+        text = "so many" if long else "so 2+2</think>\n\n4" if body["chat_template_kwargs"]["enable_thinking"] else "4"
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "length" if long else "stop"}],
+                                         "usage": {"prompt_tokens": 5, "completion_tokens": 7}})
+
+    m = Model("m", "http://x", cache=None, transport=httpx.MockTransport(handler))
+    r = run(m.thinking(1000).ask("s", "short", max_tokens=50))
+    assert (r.text, r.tok_out, asked) == ("4", 7, [(1050, True)])
+    r = run(m.thinking(1000).ask("s", "long", max_tokens=50))
+    assert (r.text, r.tok_in, r.tok_out, asked[1:]) == ("4", 10, 14, [(1050, True), (50, False)]) and not m.think

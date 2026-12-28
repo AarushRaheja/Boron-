@@ -8,11 +8,12 @@ cost, so arms that share calls stay comparable and an interrupted sweep resumes 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import httpx
@@ -66,20 +67,29 @@ class Model:
         self.name = name
         self.base_url = (base_url or os.environ.get("SLM_SWARM_URL", "http://127.0.0.1:8080")).rstrip("/")
         self.cache = cache
+        self.think = 0  # tokens it may spend on reasoning before each answer, 0 for none
         self._gate = asyncio.Semaphore(parallel)
         self._behind: asyncio.Task | None = None
         key = api_key or os.environ.get("SLM_SWARM_KEY")
         self._http = httpx.AsyncClient(timeout=timeout_s, transport=transport,
                                        headers={"Authorization": f"Bearer {key}"} if key else {})
 
+    def thinking(self, budget: int) -> Model:
+        """The same model on the same server, but it reasons before it answers."""
+        other = copy.copy(self)
+        other.think = budget
+        return other
+
     async def ask(self, system: str, user: str, *, seed: int = 0, temperature: float = 0.0, max_tokens: int = 700,
                   schema: dict | None = None) -> Reply:
         body: dict = {
             "model": self.name, "seed": seed, "temperature": temperature, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": bool(self.think)},
         }
-        if temperature:
+        if self.think:  # greedy reasoning tends to go round in circles
+            body |= {"max_tokens": max_tokens + self.think, "temperature": max(temperature, 0.6)}
+        if body["temperature"]:
             body["top_p"] = 0.95
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
@@ -92,12 +102,24 @@ class Model:
             return Reply(**json.loads(path.read_text()))
         async with self._gate:
             reply = await self._send(body)
+        if self.think:
+            reply = await self._after_thinking(reply, body, max_tokens)
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(f".{os.getpid()}.tmp")
             tmp.write_text(json.dumps(asdict(reply)))
             tmp.replace(path)
         return reply
+
+    async def _after_thinking(self, reply: Reply, body: dict, max_tokens: int) -> Reply:
+        """Only the answer. If it was still reasoning when the budget ran out, it is asked again to answer at once, and both calls are paid for."""
+        _, done, answer = reply.text.rpartition("</think>")
+        if done or not reply.truncated:
+            return replace(reply, text=answer.strip())
+        async with self._gate:
+            again = await self._send(body | {"max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False}})
+        return replace(again, tok_in=reply.tok_in + again.tok_in, tok_out=reply.tok_out + again.tok_out,
+                       tok_cached=reply.tok_cached + again.tok_cached, seconds=reply.seconds + again.seconds)
 
     async def _weights(self) -> str:
         """Where the server loaded this model from. Two adapters served as `worker` are different models: without this, one
