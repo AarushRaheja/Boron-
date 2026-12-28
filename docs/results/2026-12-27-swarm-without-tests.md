@@ -47,8 +47,8 @@ What this says:
   looking at those failures.
 
 How far to trust it: our reference code passes every brief, but the same author wrote both. No version of this swarm has been scored on both sets
-under equal terms, so don't compare 11/60 with yesterday's 8/18. The three seeds are close to being one run: with the plan given, 48 of
-the 65 failures are the same 16 endpoints failing in all three.
+under equal terms, so don't compare 11/60 with yesterday's 8/18. The three seeds are close to being one run: with the plan given, 54 of
+the 65 failures are the same 18 endpoints failing in all three.
 
 ## Why the new apps fail
 
