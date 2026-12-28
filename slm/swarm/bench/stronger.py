@@ -2,13 +2,14 @@
 (planted.py): most tests held only one parent, so code that forgot to look at its own box or hut went unseen. The first tests stay as they were, and every
 run is scored with and without these, so older scores can still be compared.
 
-Each one states only what the brief says. `more(brief)` gives the tests of a brief by function name."""
+The 60 for the 20 briefs of fresh.py and fresh_more.py are in stronger_fresh.py. Each one states only what the brief says. `more(brief)` gives the tests of a brief by function name."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
 from slm.swarm.bench.core import Brief, T, eq
+from slm.swarm.bench.stronger_fresh import STRONGER as FRESH
 
 
 async def hire_cost(t: T):
@@ -99,7 +100,6 @@ async def litter_left(t: T):
 
 
 NEW = {f.__name__: f for f in (hire_cost, crossing_board, singer_sign, box_fill, box_merge, box_heavy, rehearsal_excuse, voice_missing, hut_let, hut_free, puppy_weigh, litter_left)}
-FRESH: dict[str, Callable[[T], Awaitable[None]]] = {}
 SETS = {"new": NEW, "said": NEW, "fresh": FRESH, "told": FRESH}
 
 

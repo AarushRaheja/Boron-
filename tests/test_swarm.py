@@ -94,7 +94,7 @@ def test_reference_code_passes_and_empty_code_fails(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
             good = await grade(box, brief, reference_files(brief))
-            assert good.works, (good.units, good.base, good.broken)
+            assert good.works_strong, (good.units, good.strong, good.base, good.broken)
             empty = await grade(box, brief, project_files(brief.plan(), {}))
             assert not empty.works and empty.unit_rate == 0
             assert not any(empty.base.values()), "the scaffold alone must serve the basic endpoints"
