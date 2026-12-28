@@ -876,3 +876,29 @@ def test_a_restart_shows_one_fact_and_not_the_failed_code(needs_sandbox):
     run(go())
     again = [u for _, u in prompts if "An earlier try" in u]
     assert again and not any("Your last version" in u or "1 / 0" in u for u in again) and all("column__gte" in s for s, _ in prompts)
+
+
+def test_a_hint_may_not_hold_code_or_the_tests_numbers():
+    from slm.swarm.bench.hints import always_wrong, leaks
+
+    rule, result = "POST /api/a takes cups. Every 10 stamps are a free drink.", "one.stamps: expected 8, got 7"
+    assert leaks("Every 10 stamps are used up. What happens to the ones that are left?", rule, result) == ""
+    assert leaks("The guest should end with 8 stamps.", rule, result) and leaks("Call await db.update with stamps.", rule, result)
+    b = next(b for b in FRESH if b.id == "prints")
+    fns = [o.fn for o in b.plan().operations]
+    rows = [{"arm": f"mono seed={s}", "brief": "prints", "code": {f: "x" for f in fns}, "units": {f: "wrong" * (f == fns[0] or f == fns[1] and s == 0) for f in fns}}
+            for s in (0, 1)]
+    assert [(op.fn, said) for _, op, _, said in always_wrong(rows, "mono")] == [(fns[0], "wrong")]
+
+
+def test_retries_are_scored_by_the_hidden_tests(needs_sandbox, tmp_path, monkeypatch, capsys):
+    from slm.swarm.bench import hints
+
+    b = next(b for b in FRESH if b.id == "prints")
+    good = b.gold()["printer_queue"]
+    model = scripted(lambda s, u, seed: f"```python\n{good if 'colleague' in u else good.replace('return', 'return 1 or', 1)}\n```")
+    monkeypatch.setattr(hints, "Model", lambda *a, **k: model)
+    monkeypatch.setattr(hints, "TRIES", 2)
+    (tmp_path / "h.jsonl").write_text(json.dumps({"brief": "prints", "fn": "printer_queue", "code": "x", "result": "expected 0, got 4", "hint": "Before it."}) + "\n")
+    run(hints.again(str(tmp_path / "h.jsonl"), "m", "http://m", str(tmp_path / "r.jsonl")))
+    assert json.loads((tmp_path / "r.jsonl").read_text())["right"] == {"blind": 0, "result": 0, "hint": 2}
