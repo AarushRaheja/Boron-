@@ -68,7 +68,7 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
           grid: list[str] = typer.Option([], help="A named set of arms: communication, retry, alone, end-to-end."),
           knobs: str = typer.Option("", help="Added to every arm, such as 'trained=true'."),
           worker: str = "worker", url: str = URL, manager: str = "", manager_url: str = "", bigger: str = "",
-          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, valid, heldout, fresh, new, told, said or names of briefs, separated by commas."),
+          bigger_url: str = "", briefs: str = typer.Option("dev", help="dev, valid, heldout, fresh, new, told, said, wild, kept or names of briefs, separated by commas."),
           out: Path = Path("out/swarm/results.jsonl"), projects: int = 4, parallel: int = 8,
           cache: Path = Path("out/swarm/cache")) -> None:
     """Score arms with the hidden tests."""
@@ -77,11 +77,12 @@ def bench(arm: list[str] = typer.Option([], help="Such as 'swarm width=4 level=b
     from slm.swarm.bench.heldout import HELDOUT
     from slm.swarm.bench.new import NEW, SAID
     from slm.swarm.bench.told import TOLD
+    from slm.swarm.bench.wild import KEPT, WILD
     from slm.swarm.bench.run import GRIDS, run
     from slm.swarm.bench.valid import VALID
     from slm.swarm.model import Model
 
-    names, groups = briefs.split(","), {"dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD}
+    names, groups = briefs.split(","), {"dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD, "wild": WILD, "kept": KEPT}
     chosen = [b for g, some in groups.items() for b in some if g in names or b.id in names]
 
     async def go() -> None:
@@ -104,10 +105,11 @@ def plans(briefs: str = "told", manager: str = "manager", url: str = URL, traine
     from slm.swarm.bench.heldout import HELDOUT
     from slm.swarm.bench.new import NEW, SAID
     from slm.swarm.bench.told import TOLD
+    from slm.swarm.bench.wild import KEPT, WILD
     from slm.swarm.bench.valid import VALID
     from slm.swarm.model import Model
 
-    groups = {"old": DEV + VALID + HELDOUT + FRESH, "dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD}
+    groups = {"old": DEV + VALID + HELDOUT + FRESH, "dev": DEV, "valid": VALID, "heldout": HELDOUT, "fresh": FRESH, "new": NEW, "said": SAID, "told": TOLD, "wild": WILD, "kept": KEPT}
     chosen = [b for g in briefs.split(",") for b in groups[g]]
     rows = asyncio.run(bench_run.plans(chosen, Model(manager, url, cache=None), trained, read, Model(backup, backup_url or url, cache=None) if backup else None))
     exact, broken = sum(not r["broken"] and not r["differs"] for r in rows), sum(bool(r["broken"]) for r in rows)
@@ -140,6 +142,15 @@ def report(files: list[Path], why: bool = typer.Option(False, help="Also show ev
         typer.echo(line(name, model, rows))
         if why:
             typer.echo("\n".join(x for r in rows for x in failures(r, code)))
+
+
+@app.command()
+def regrade(file: Path, out: Path) -> None:
+    """Score stored runs again, this time allowing other names where the brief leaves them open. Needs no model."""
+    from slm.swarm.bench.run import regrade as again
+
+    rows = asyncio.run(again([json.loads(x) for x in file.read_text().splitlines()]))
+    out.write_text("".join(json.dumps(r, default=str) + "\n" for r in rows))
 
 
 @app.command()

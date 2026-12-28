@@ -90,7 +90,7 @@ async def again(file: str, name: str, url: str, out: str) -> None:
     model, briefs = Model(name, url, parallel=16), {b.id: b for b in FRESH}
     rows, gate = [json.loads(x) for x in Path(file).read_text().splitlines()], asyncio.Semaphore(6)
     async with Sandbox() as box:
-        async def one(row: dict, way: str, n: int) -> str:
+        async def one(row: dict, way: str, n: int) -> tuple[str, str]:
             b = briefs[row["brief"]]
             plan, gold = b.plan(), b.gold()
             op = plan.op(row["fn"])
@@ -101,13 +101,13 @@ async def again(file: str, name: str, url: str, out: str) -> None:
             try:
                 code = extract(op, r.text)
             except BadCode as e:
-                return str(e)
+                return str(e), r.text
             async with gate:
-                return (await grade(box, b, project_files(plan, {**gold, op.fn: code}))).units[op.fn]
+                return (await grade(box, b, project_files(plan, {**gold, op.fn: code}))).units[op.fn], code
 
         async def rule(row: dict) -> dict:
             got = {way: list(await asyncio.gather(*[one(row, way, n) for n in range(TRIES)])) for way in WAYS}
-            return row | {"right": {w: sum(not x for x in g) for w, g in got.items()}, "said": got}
+            return row | {"right": {w: sum(not bad for bad, _ in g) for w, g in got.items()}, "said": got}
 
         done = await asyncio.gather(*[rule(r) for r in rows])
     Path(out).write_text("".join(json.dumps(r) + "\n" for r in done))

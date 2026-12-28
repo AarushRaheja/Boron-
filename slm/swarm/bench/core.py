@@ -123,11 +123,70 @@ class Miss(AssertionError):
     pass
 
 
+class Names:
+    """What an app calls the things and fields of the reference plan, when the brief doesn't settle a name: `birth_date` for `born`. Without a plan every
+    name has to be exact. Only names are forgiven. A pair must have the same type, values and start value, and either share a word or be the only two left."""
+
+    def __init__(self, want: BackendPlan, got: BackendPlan | None = None):
+        self.table = {e.name: e.table for e in want.entities}
+        self.field: dict[str, dict[str, str]] = {e.name: {} for e in want.entities}
+        self.sent: dict[str, dict[str, str]] = {}
+        if got is None:
+            return
+        have = {e.name: e for e in got.entities}
+        same = {e.name: e.name for e in want.entities if e.name in have}
+        lost, extra = [e.name for e in want.entities if e.name not in have], [n for n in have if n not in same]
+        if len(lost) == len(extra) == 1:
+            same[lost[0]] = extra[0]
+        for e in want.entities:
+            if e.name in same:
+                self.table[e.name] = have[same[e.name]].table
+                self.field[e.name] = self._pair(e.parsed(), have[same[e.name]].parsed(), same)
+        theirs = {(o.kind, o.name): o for o in got.operations}
+        for o in want.operations:
+            if other := theirs.get((o.kind, o.name)):
+                self.sent[o.fn] = self._pair(o.params(), other.params(), same)
+
+    @staticmethod
+    def _pair(want: list, got: list, things: dict[str, str]) -> dict[str, str]:
+        names = {f.name for f in want} & {f.name for f in got}
+        lost, extra = [f for f in want if f.name not in names], [f for f in got if f.name not in names]
+
+        def alike(a, b) -> bool:
+            return (a.type, set(a.values), a.default, things.get(a.ref, a.ref)) == (b.type, set(b.values), b.default, b.ref)
+
+        def related(a, b) -> bool:
+            return bool({w[:4] for w in a.name.split("_")} & {w[:4] for w in b.name.split("_")})
+
+        out: dict[str, str] = {}
+        for close in (related, lambda a, b: True):
+            for a in [f for f in lost if f.name not in out]:
+                left = [b for b in extra if b.name not in out.values() and alike(a, b)]
+                rivals = [f for f in lost if f.name not in out and alike(f, a)]
+                fit = [b for b in left if close(a, b)]
+                if len(fit) == 1 and (close is related and sum(related(f, fit[0]) for f in rivals) == 1 or len(rivals) == len(left) == 1):
+                    out[a.name] = fit[0].name
+        return out
+
+    def back(self, answer: Any) -> Any:
+        """An answer with the names the test knows. One it already knows is left alone."""
+        if isinstance(answer, list):
+            return [self.back(x) for x in answer]
+        if not isinstance(answer, dict):
+            return answer
+        out = {k: self.back(v) for k, v in answer.items()}
+        for known in (*self.field.values(), *self.sent.values()):
+            for want, got in known.items():
+                if got in answer:
+                    out.setdefault(want, out[got])
+        return out
+
+
 class T:
     """What a hidden test uses: seed rows, call the API, look at the database."""
 
-    def __init__(self, app: App, plan: BackendPlan, me: tuple, other: tuple):
-        self.app, self.plan, self.me, self.other = app, plan, me, other
+    def __init__(self, app: App, plan: BackendPlan, me: tuple, other: tuple, names: Names | None = None):
+        self.app, self.plan, self.me, self.other, self.names = app, plan, me, other, names or Names(plan)
 
     async def new(self, entity: str, _owner: int | None = None, **values: Any) -> int:
         from slm.swarm.checks import _filler
@@ -137,19 +196,20 @@ class T:
         for f in fields.values():
             if f.name not in values and f.type != "ref" and (f.required or f.default is not None):
                 values[f.name] = _filler(f, id(values) % 100000)
-        cols = {"owner_id": _owner or self.me[1], **{k: _to_db(fields[k], v) for k, v in values.items()}}
+        called = self.names.field[entity]
+        cols = {"owner_id": _owner or self.me[1], **{called.get(k, k): _to_db(fields[k], v) for k, v in values.items()}}
         marks = ", ".join(f"${i + 1}" for i in range(len(cols)))
         return await self.app.admin.fetchval(
-            f"INSERT INTO {q(e.table)} ({', '.join(q(k) for k in cols)}) VALUES ({marks}) RETURNING id", *cols.values())
+            f"INSERT INTO {q(self.names.table[entity])} ({', '.join(q(k) for k in cols)}) VALUES ({marks}) RETURNING id", *cols.values())
 
     async def row(self, entity: str, id: int) -> dict:
-        r = await self.app.admin.fetchrow(f"SELECT * FROM {plural(entity)} WHERE id = $1", id)
+        r = await self.app.admin.fetchrow(f"SELECT * FROM {self.names.table[entity]} WHERE id = $1", id)
         if r is None:
             raise Miss(f"{entity} {id} is gone")
-        return dict(r)
+        return self.names.back(dict(r))
 
     async def rows(self, entity: str) -> list[dict]:
-        return [dict(r) for r in await self.app.admin.fetch(f"SELECT * FROM {plural(entity)} ORDER BY id")]
+        return [self.names.back(dict(r)) for r in await self.app.admin.fetch(f"SELECT * FROM {self.names.table[entity]} ORDER BY id")]
 
     async def call(self, method: str, path: str, body: dict | None = None, who: tuple | None = None) -> tuple[int, Any]:
         headers = (who or self.me)[0]
@@ -159,19 +219,21 @@ class T:
         except httpx.HTTPError as e:
             raise Miss(f"{method} {path}: {type(e).__name__}") from None
         try:
-            return r.status_code, r.json() if r.content else None
+            return r.status_code, self.names.back(r.json()) if r.content else None
         except ValueError:
             return r.status_code, r.text
 
     async def run(self, op: str, id: int | None = None, status: int = 200, who: tuple | None = None, **body: Any) -> Any:
         """Call an operation by its function name and insist on the status. A helper is called through its own hook."""
         o = self.plan.op(op)
+        body = {self.names.sent.get(o.fn, {}).get(k, k): v for k, v in body.items()}
+        table = self.names.table[o.entity]
         if o.kind == "helper":
             if not (self.app.scaffolded):
                 return None
             got, answer = await self.call("POST", f"/__helper__/{o.fn}", {
-                "table": self.plan.entity(o.entity).table if o.on == "one" else None, "id": id, "input": body,
-                "fields": {p.name: p.meta() for p in o.params()}}, who)
+                "table": table if o.on == "one" else None, "id": id, "input": body,
+                "fields": {self.names.sent.get(o.fn, {}).get(p.name, p.name): p.meta() for p in o.params()}}, who)
             answer = answer.get("value") if got == 200 else answer
         else:
             got, answer = await self.call(o.method, o.path().replace("{id}", str(id)), body, who)
@@ -201,8 +263,8 @@ async def _crud(t: T, entity: str) -> None:
     """The ordinary endpoints: create, read, change, list, delete, bad input, sign-in and isolation."""
     from slm.swarm.checks import _filler
 
-    e = t.plan.entity(entity)
-    base = f"/api/{e.table}"
+    e, called = t.plan.entity(entity), t.names.field[entity]
+    base = f"/api/{t.names.table[entity]}"
     body = {}
     for f in e.parsed():
         if f.readonly:
@@ -213,7 +275,8 @@ async def _crud(t: T, entity: str) -> None:
         elif f.required:
             v = _filler(f, 7)
             body[f.name] = v.isoformat() if isinstance(v, datetime.date) else v
-    s, row = await t.call("POST", base, body)
+    sent = {called.get(k, k): v for k, v in body.items()}
+    s, row = await t.call("POST", base, sent)
     if s != 201 or not isinstance(row, dict) or "id" not in row:
         raise Miss(f"POST {base}: {s} {str(row)[:160]}")
     eq(row, body, f"POST {base}")
@@ -225,8 +288,8 @@ async def _crud(t: T, entity: str) -> None:
     s, got = await t.call("GET", base)
     if s != 200 or not isinstance(got, list) or row["id"] not in [x.get("id") for x in got]:
         raise Miss(f"GET {base}: {s}")
-    for method, path, sent in (("GET", one, None), ("PATCH", one, {}), ("DELETE", one, None)):
-        s, _ = await t.call(method, path, sent, who=t.other)
+    for method, path, change in (("GET", one, None), ("PATCH", one, {}), ("DELETE", one, None)):
+        s, _ = await t.call(method, path, change, who=t.other)
         eq(s, 404, f"{method} {path} as another user")
     s, got = await t.call("GET", base, who=t.other)
     if s != 200 or got != []:
@@ -235,12 +298,12 @@ async def _crud(t: T, entity: str) -> None:
     eq(s, 401, f"GET {base} signed out")
     required = next((f for f in e.parsed() if f.required and not f.readonly), None)
     if required:
-        s, _ = await t.call("POST", base, {k: v for k, v in body.items() if k != required.name})
+        s, _ = await t.call("POST", base, {k: v for k, v in sent.items() if k != called.get(required.name, required.name)})
         eq(s, 422, f"POST {base} without {required.name}")
     locked = next((f for f in e.parsed() if f.readonly and f.type != "ref"), None)
     if locked:
         v = _filler(locked, 1)
-        s, _ = await t.call("PATCH", one, {locked.name: v.isoformat() if isinstance(v, datetime.date) else v})
+        s, _ = await t.call("PATCH", one, {called.get(locked.name, locked.name): v.isoformat() if isinstance(v, datetime.date) else v})
         eq(s, 422, f"PATCH {one} with system field {locked.name}")
     s, _ = await t.call("DELETE", one)
     eq(s, 204, f"DELETE {one}")
@@ -270,17 +333,19 @@ class Grade:
         return sum(not v for v in self.units.values()) / max(1, len(self.units))
 
 
-async def grade(box: Sandbox, brief: Brief, files: dict[str, str]) -> Grade:
-    """Hidden tests. Each one starts from empty tables, so one broken rule can't fail another rule's test."""
+async def grade(box: Sandbox, brief: Brief, files: dict[str, str], own: BackendPlan | None = None) -> Grade:
+    """Hidden tests. Each one starts from empty tables, so one broken rule can't fail another rule's test. With the app's `own` plan, names that the
+    brief left open may differ (see Names). Say so beside such a score, and give it for every arm."""
     plan = brief.plan()
     units = {o.fn: "not reached" for o in plan.operations}
     base = {e.name: "not reached" for e in plan.entities}
-    tables = ", ".join(e.table for e in plan.entities)
+    names = Names(plan, own)
+    tables = ", ".join(q(x) for x in names.table.values())
     try:
         async with box.app(files) as app:
             app.scaffolded = "src/operations/__init__.py" in files
             me, other = await app.sign_up(), await app.sign_up()
-            t = T(app, plan, me, other)
+            t = T(app, plan, me, other, names)
 
             async def one(store: dict, key: str, test: Callable) -> None:
                 try:

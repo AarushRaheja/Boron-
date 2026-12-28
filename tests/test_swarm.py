@@ -13,6 +13,7 @@ from slm.swarm.bench.dev import DEV
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.new import NEW, SAID
+from slm.swarm.bench.wild import KEPT, WILD
 from slm.swarm.baselines import mono
 from slm.swarm.bench.run import _plain, paired, plan_differences
 from slm.swarm.bench.valid import VALID
@@ -88,7 +89,7 @@ def needs_sandbox():
 # --- the benchmark has to be fair before any score means anything ------------------
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW + WILD + KEPT, ids=lambda b: b.id)
 def test_reference_code_passes_and_empty_code_fails(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
@@ -362,7 +363,7 @@ def test_a_project_may_have_its_own_users_and_sessions(needs_sandbox):
 
 
 def test_a_plan_survives_its_text_format():
-    for b in DEV + VALID + HELDOUT + FRESH + NEW:
+    for b in DEV + VALID + HELDOUT + FRESH + NEW + WILD + KEPT:
         got = run(make_plan(scripted(lambda s, u, seed, b=b: f"```\n{plan_text(b.plan())}\n```"), b.lines(), Ledger(), read=False))
         assert got.entities == b.plan().entities, b.id
         assert [(o.fn, o.inputs, set(o.uses)) for o in got.operations] == [(o.fn, o.inputs, set(o.uses)) for o in b.plan().operations]
@@ -487,14 +488,14 @@ def test_an_id_where_a_name_belongs_is_seen():
     assert not id_as_text(GYM, [{"name": None, "credits": 3}]) and not id_as_text(GYM, 4)
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW + WILD + KEPT, ids=lambda b: b.id)
 def test_no_slip_is_seen_in_reference_code(brief):
     plan = brief.plan()
     assert not [x for op in plan.operations for x in slips(plan, op, rule_text(op, brief.lines()), brief.gold()[op.fn])]
 
 
 def test_reference_plans_cover_their_briefs():
-    for b in DEV + VALID + HELDOUT + FRESH + NEW:
+    for b in DEV + VALID + HELDOUT + FRESH + NEW + WILD + KEPT:
         assert missed_routes(b.plan(), b.lines()) == [], b.id
 
 
@@ -600,7 +601,7 @@ def test_training_prefers_the_models_own_passing_answer(needs_sandbox, tmp_path)
 # --- probes and agreement ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW, ids=lambda b: b.id)
+@pytest.mark.parametrize("brief", DEV + VALID + HELDOUT + FRESH + NEW + WILD + KEPT, ids=lambda b: b.id)
 def test_correct_code_never_trips_a_probe(needs_sandbox, brief):
     async def go():
         async with Sandbox() as box:
@@ -902,3 +903,35 @@ def test_retries_are_scored_by_the_hidden_tests(needs_sandbox, tmp_path, monkeyp
     (tmp_path / "h.jsonl").write_text(json.dumps({"brief": "prints", "fn": "printer_queue", "code": "x", "result": "expected 0, got 4", "hint": "Before it."}) + "\n")
     run(hints.again(str(tmp_path / "h.jsonl"), "m", "http://m", str(tmp_path / "r.jsonl")))
     assert json.loads((tmp_path / "r.jsonl").read_text())["right"] == {"blind": 0, "result": 0, "hint": 2}
+
+
+def test_only_names_the_brief_leaves_open_are_forgiven(needs_sandbox):
+    from slm.swarm.bench.core import Names
+    from slm.swarm.spec import BackendPlan
+
+    b = next(b for b in NEW if b.id == "puppies")
+    want = b.plan()
+
+    def renamed(old: str, new: str, text: str) -> str:
+        return re.sub(rf"\b{old}\b", new, text)
+
+    swap = [("born", "birth_date"), ("grams", "weight")]
+    plan, code = want.model_dump_json(), dict(b.gold())
+    for old, new in swap:
+        plan = renamed(old, new, plan)
+        code = {k: renamed(old, new, v) for k, v in code.items()}
+    own = BackendPlan.model_validate_json(plan)
+    assert Names(want, own).field == {"litter": {"born": "birth_date"}, "puppy": {"grams": "weight"}}
+    # opposite meaning, another type, or two that could both be it: not the same field
+    for old, new in (("taken bool default false", "free bool default true"), ("grams int default 400", "weight number default 400"), ("home text", "place text\", \"city text")):
+        assert not Names(want, BackendPlan.model_validate_json(want.model_dump_json().replace(old, new))).field["puppy"], new
+
+    async def go():
+        async with Sandbox() as box:
+            files = project_files(own, code)
+            assert not (await grade(box, b, files)).works
+            g = await grade(box, b, files, own=own)
+            assert g.works, (g.units, g.base, g.broken)
+            wrong = await grade(box, b, project_files(own, code | {"puppy_weigh": code["puppy_weigh"].replace("gained <= 0", "gained < 0")}), own=own)
+            assert [k for k, v in wrong.units.items() if v] == ["puppy_weigh"]
+    run(go())

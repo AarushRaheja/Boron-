@@ -62,7 +62,8 @@ def slips(plan: BackendPlan, op: Operation, rule: str, code: str) -> list[str]:
     if any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "isinstance" and "dict" in ast.unparse(n.args[-1]) for n in ast.walk(tree) if getattr(n, "args", None)):
         return ["a column never holds a record, so isinstance(..., dict) is always false and skips the work: load the record with db.get"]
     out = [f"the rule has {told} case{'s' * (told > 1)} that answer{'s' * (told == 1)} {status}, the code raises Fail({status}, ...) for {coded}"
-           for status, told, coded in unanswered(rule, tree)] + stale(tree)
+           for status, told, coded in (unanswered(rule, tree) if op.kind != "helper" or "answer" in rule else [])]  # a calculation may be about 400 of something
+    out += stale(tree)
     if op.method != "POST":
         return out[:2]
     calls = calls_in(tree, "insert") + calls_in(tree, "update")

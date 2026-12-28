@@ -2,6 +2,7 @@
 # Hints from the bigger model for the rules the 9B gets wrong with every seed, then the 9B tries again. Run it while the bigger model is on :8003.
 #   bash slm/swarm/kaggle_hints.sh <results folder>
 set -uo pipefail
+[ -n "${GO:-}" ] || { echo "on hold: the hidden tests accept some wrong code, and this test relies on them. GO=1 runs it anyway"; exit 3; }
 cd "$(dirname "$0")/../.."
 export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH
 unset PYTHONPATH

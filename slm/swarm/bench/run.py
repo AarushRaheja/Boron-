@@ -22,6 +22,7 @@ from slm.swarm.bench.heldout import HELDOUT
 from slm.swarm.bench.new import NEW, SAID
 from slm.swarm.bench.told import TOLD
 from slm.swarm.bench.valid import VALID
+from slm.swarm.bench.wild import KEPT, WILD
 from slm.swarm.checks import check
 from slm.swarm.engine import Swarm, SwarmConfig
 from slm.swarm.manager import PlanFailed, make_plan, plan_text, write_examples
@@ -112,11 +113,33 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
                 row[key] = [sum(o.ok and o.got != "skipped" for o in rep.outcomes), len(rep.outcomes)]
                 row[f"{key}_wrong"] = [o.fact for o in rep.outcomes if not o.ok]
     g = await grade(box, brief, files)
+    if "plan" in row:
+        row["open"] = await _open(box, brief, files, plan)
     return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
                   "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
                   "tok_cached": ledger.total("tok_cached"),
                   "critical_tok": critical, "model_s": round(ledger.total("seconds"), 1), "wall_s": round(build_s, 1),
                   "by_role": _by_role(ledger)}
+
+
+async def _open(box: Sandbox, brief: Brief, files: dict[str, str], plan: BackendPlan) -> dict:
+    """The second score of an app that planned itself: names that the brief leaves open may differ. With our own plan both scores are the same."""
+    g = await grade(box, brief, files, own=plan)
+    return {"works": g.works, "units": g.units, "base": g.base}
+
+
+async def regrade(rows: list[dict]) -> list[dict]:
+    """The second score for runs that were stored before there was one. No model is needed."""
+    briefs, gate = {b.id: b for b in FRESH + NEW + SAID + TOLD + WILD + KEPT}, asyncio.Semaphore(4)
+    async with Sandbox() as box:
+        async def one(r: dict) -> dict:
+            if "open" in r or "plan" not in r or not isinstance(r.get("code"), dict):
+                return r
+            plan = BackendPlan.model_validate(r["plan"])
+            async with gate:
+                return r | {"open": await _open(box, briefs[r["brief"]], project_files(plan, r["code"], parse_arm(r["arm"])[1].db != "plain"), plan)}
+
+        return list(await asyncio.gather(*[one(r) for r in rows]))
 
 
 def _by_role(ledger: Ledger) -> dict[str, list[int]]:
@@ -153,7 +176,9 @@ def summary(rows: list[dict]) -> dict:
     cases = {k: [sum(r[k][i] for r in rows if k in r) for i in (0, 1)] for k in ("cases", "cases_after")}
     verdicts = Counter(k for r in rows for k, n in (r.get("verdicts") or {}).items() for _ in range(n))
     missed = sum(bool(v) and bool((r["visible"] or {}).get(k)) for r in rows for k, v in r["units"].items())
-    return {**cases, "verdicts": dict(verdicts), "unseen": missed, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
+    second = [r.get("open") or r for r in rows]
+    opened = {"open_works": sum(r["works"] for r in second), "open_units": sum(not v for r in second for v in r["units"].values()), "opened": any("open" in r for r in rows)}
+    return {**cases, **opened, "verdicts": dict(verdicts), "unseen": missed, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
             "tok_in": sum(r["tok_in"] for r in rows) / n, "tok_out": sum(r["tok_out"] for r in rows) / n,
             "critical": sum(r["critical_tok"] or r["tok_out"] for r in rows) / n, "calls": sum(r["calls"] for r in rows) / n}
 
@@ -161,7 +186,8 @@ def summary(rows: list[dict]) -> dict:
 def line(arm: str, model: str, rows: list[dict]) -> str:
     s = summary(rows)
     return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
-            f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}"
+            + (f"(other names allowed: {s['open_works']}, {s['open_units']})  " if s["opened"] else "")
+            + f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}"
             + "".join(f"  {k.replace('_', ' ')} right {s[k][0]}/{s[k][1]}" for k in ("cases", "cases_after") if s[k][1])
             + f"  wrong but passed {s['unseen']}" + (f"  {s['verdicts']}" if s["verdicts"] else ""))
 
@@ -214,7 +240,7 @@ def failures(row: dict, code: int = 900) -> list[str]:
     """What went wrong in one project, for reading."""
     out = [f"== {row['brief']} {row['broken'] or ''} {row.get('plan_failed', '')} {[k for k, v in row['base'].items() if v]}"]
     if "plan" in row:
-        brief = next(b for b in DEV + VALID + HELDOUT + FRESH + NEW + SAID + TOLD if b.id == row["brief"])
+        brief = next(b for b in DEV + VALID + HELDOUT + FRESH + NEW + SAID + TOLD + WILD + KEPT if b.id == row["brief"])
         out += [f"   plan: {x}" for x in plan_differences(brief.plan(), BackendPlan.model_validate(row["plan"]))]
     out += [f"   wrong case: {x[:400]}" for x in row.get("cases_after_wrong", [])]
     for fn, bad in row["units"].items():
