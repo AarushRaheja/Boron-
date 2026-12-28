@@ -110,16 +110,36 @@ def plan_prompt(brief: list[str]) -> str:
     return f"Brief:\n{numbered(brief)}"
 
 
+def open_heads(brief: list[str]) -> list[str]:
+    """The operations that code found in lines told in other words, as lines of a plan that wait for their inputs."""
+    got = read_brief(brief)
+    heads = [(c["lines"][0], f"{'do' if c['kind'] == 'action' else 'ask'} {singular_of(c['things'])} {c['name']} {c['on']} {c['lines'][0]}") for c in got.open]
+    heads += [(i, f"calc {m.group(1)} <thing> one {i}") for i in got.unread if (m := CALC.search(brief[i - 1]))]
+    return [x for _, x in sorted(heads)]
+
+
 def open_lines(brief: list[str]) -> str:
-    """The operations that code found in lines told in other words, for the manager to fill in. It then has no reason to make up others."""
+    """With the operations written out, the manager has no reason to make up others."""
     got = read_brief(brief)
     if not got.calls and not got.open:
         return ""
-    heads = [(c["lines"][0], f"{'do' if c['kind'] == 'action' else 'ask'} {singular_of(c['things'])} {c['name']} {c['on']} {c['lines'][0]}") for c in got.open]
-    heads += [(i, f"calc {m.group(1)} <thing> one {i}") for i in got.unread if (m := CALC.search(brief[i - 1]))]
-    if not heads:
+    if not (heads := open_heads(brief)):
         return "\n\nWrite only the things. The operations are known already."
-    return "\n\nWrite the things first. After them come these operations and no others, each followed by what its caller sends:\n" + "\n".join(x for _, x in sorted(heads))
+    return "\n\nWrite the things first. After them come these operations and no others, each followed by what its caller sends:\n" + "\n".join(heads)
+
+
+async def add_open(model: Model, raw: dict, brief: list[str], ledger: Ledger, system: str) -> dict:
+    """Asks again for the operations the manager skipped, and only for those: without them nobody knows what they take."""
+    have = {(o["kind"], o["name"]) for o in raw["operations"]}
+    kinds = {"do": "action", "ask": "query", "calc": "helper"}
+    skipped = [h for h in open_heads(brief) if (kinds[(w := h.split(" "))[0]], w[1] if w[0] == "calc" else w[2]) not in have]
+    if skipped:
+        r = await model.ask(system, f"{plan_prompt(brief)}\n\nWrite only these operations, each followed by what its caller sends:\n" + "\n".join(skipped), max_tokens=400)
+        ledger.add("plan", "", model.name, r)
+        with contextlib.suppress(ValueError):
+            text = "thing x\n  x text\n" + "\n".join(x for x in r.text.splitlines() if not x.startswith("thing"))
+            raw["operations"] += [o for o in parse_plan(text, brief, lenient=True)["operations"] if (o["kind"], o["name"]) not in have]
+    return raw
 
 
 def split_brief(text: str) -> list[str]:
@@ -223,10 +243,11 @@ def _renamed(fields: list[str], brief: list[str], others: set[str], line: str) -
         mine = set(_names(fields)) - {name}
         if "_" in name and not re.search(rf"\b{name.replace('_', '[ _]')}\b", " ".join(brief), re.IGNORECASE) and mine & set(name.split("_")):
             continue  # `old_grams` next to `grams`, in a brief that has no old grams
-        if rest.startswith("int") and not re.search(rf"\b{name}\b", " ".join(brief)):  # `duration` for "lasts a number of weeks"
-            many = {x for x in re.findall(r"\b(?:number of|many) (\w+)", line) if x not in mine | others}
+        name = as_rules_say(name, brief, others | mine | set(_names(out)))
+        if rest.startswith("int") and not re.search(rf"\b{name.replace('_', '[ _]')}\b", " ".join(brief), re.IGNORECASE):  # `duration` for "lasts a number of weeks"
+            many = {x for x in re.findall(r"\b(?:number of|many) (\w+)", line) if x not in mine | others | set(_names(out))}
             name = many.pop() if len(many) == 1 else name
-        out.append(f"{as_rules_say(name, brief, others | mine | set(_names(out)))} {rest}")
+        out.append(f"{name} {rest}")
     return out
 
 
@@ -246,6 +267,10 @@ def with_read(raw: dict, brief: list[str]) -> dict:
     for o in raw["operations"]:
         line = brief[min(max(o["lines"][0], 1), len(brief)) - 1]
         o["inputs"] = _renamed(o["inputs"], [line], {e["name"] for e in raw["entities"]}, line)
+    for e in raw["entities"]:
+        sent = set(_names([f for o in raw["operations"] if o["entity"] == e["name"] for f in o["inputs"]])) - set(_names(e["fields"]))
+        for x in sent:  # "its weight in grams", and a rule that is sent the new grams
+            e["fields"] = [re.sub(rf"^{f.split(' ')[0]} ", f"{x} ", f) if re.search(rf"\b{f.split(' ')[0]} in {x}\b", line_of(e["name"], brief, got.unread)) else f for f in e["fields"]]
     for e in raw["entities"]:
         if line := line_of(e["name"], brief, got.unread):
             fields = [f for f in e["fields"] if " ref(" in f or named_in(line, f.split(" ")[0])] or e["fields"]
@@ -300,6 +325,8 @@ async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: in
             ledger.add("plan", "", who.name, r)
             try:
                 raw = await add_missed(who, parse_plan(r.text, brief, lenient=n == tries - 1 and best is None), brief, ledger, system)
+                if read and not short:
+                    raw = await add_open(who, raw, brief, ledger, system)
                 plan = tidy(BackendPlan.model_validate(repair(with_read(raw, brief) if read else raw)), brief)
                 gaps = missed_routes(plan, brief)
                 if best is None or len(gaps) < best[0]:

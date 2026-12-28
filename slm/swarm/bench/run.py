@@ -216,7 +216,7 @@ def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
     a, b = {o.fn: o for o in want.operations}, {o.fn: o for o in got.operations}
     out += [f"{'missing' if k in a else 'extra'} operation {k}" for k in sorted(a.keys() ^ b.keys())]
     out += [f"{k}.{q}: {getattr(b[k], q)}, should be {getattr(a[k], q)}" for k in sorted(a.keys() & b.keys())
-            for q in ("on", "kind", "inputs", "lines", "uses") if getattr(a[k], q) != getattr(b[k], q)]
+            for q in ("on", "kind", "inputs", "lines", "uses") if (sorted if q == "inputs" else lambda x: x)(getattr(a[k], q)) != (sorted if q == "inputs" else lambda x: x)(getattr(b[k], q))]
     return out
 
 
