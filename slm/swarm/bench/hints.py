@@ -33,6 +33,11 @@ the lines to write, and do not repeat values from the test."""
 WAYS = ("blind", "result", "hint")
 
 
+def _result(row: dict, fn: str) -> str:
+    """What the hidden tests said, with the second ones where a run was scored with them."""
+    return row.get("strong", row["units"])[fn]
+
+
 def always_wrong(rows: list[dict], arm: str) -> list[tuple[Brief, Operation, str, str]]:
     """(brief, operation, failed code, what the hidden test said) of every rule that no seed of the arm got right."""
     rows = [r for r in rows if r["arm"].rpartition(" seed=")[0] == arm]
@@ -40,10 +45,10 @@ def always_wrong(rows: list[dict], arm: str) -> list[tuple[Brief, Operation, str
     for b in FRESH:
         mine = [r for r in rows if r["brief"] == b.id]
         for op in b.plan().operations if mine else ():
-            if all(r["units"][op.fn] for r in mine):
+            if all(_result(r, op.fn) for r in mine):
                 tried = next((r for r in mine if (r.get("code") or {}).get(op.fn)), None)
                 if tried:
-                    out.append((b, op, tried["code"][op.fn], tried["units"][op.fn]))
+                    out.append((b, op, tried["code"][op.fn], _result(tried, op.fn)))
     return out
 
 
@@ -103,7 +108,7 @@ async def again(file: str, name: str, url: str, out: str) -> None:
             except BadCode as e:
                 return str(e), r.text
             async with gate:
-                return (await grade(box, b, project_files(plan, {**gold, op.fn: code}))).units[op.fn], code
+                return (await grade(box, b, project_files(plan, {**gold, op.fn: code}))).strong[op.fn], code
 
         async def rule(row: dict) -> dict:
             got = {way: list(await asyncio.gather(*[one(row, way, n) for n in range(TRIES)])) for way in WAYS}
