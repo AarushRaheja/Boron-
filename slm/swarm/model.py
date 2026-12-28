@@ -68,16 +68,17 @@ class Model:
         self.base_url = (base_url or os.environ.get("SLM_SWARM_URL", "http://127.0.0.1:8080")).rstrip("/")
         self.cache = cache
         self.think = 0  # tokens it may spend on reasoning before each answer, 0 for none
+        self.sampling: dict = {}  # settings from the model's own card, used for every call, the first one included
         self._gate = asyncio.Semaphore(parallel)
         self._behind: asyncio.Task | None = None
         key = api_key or os.environ.get("SLM_SWARM_KEY")
         self._http = httpx.AsyncClient(timeout=timeout_s, transport=transport,
                                        headers={"Authorization": f"Bearer {key}"} if key else {})
 
-    def thinking(self, budget: int) -> Model:
-        """The same model on the same server, but it reasons before it answers."""
+    def thinking(self, budget: int, **sampling: float) -> Model:
+        """The same model on the same server, but it reasons before it answers. With a budget of 0 only the sampling changes."""
         other = copy.copy(self)
-        other.think = budget
+        other.think, other.sampling = budget, sampling
         return other
 
     async def ask(self, system: str, user: str, *, seed: int = 0, temperature: float = 0.0, max_tokens: int = 700,
@@ -91,6 +92,7 @@ class Model:
             body |= {"max_tokens": max_tokens + self.think, "temperature": max(temperature, 0.6)}
         if body["temperature"]:
             body["top_p"] = 0.95
+        body |= self.sampling
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
         path = None

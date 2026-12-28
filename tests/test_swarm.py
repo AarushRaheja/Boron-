@@ -817,3 +817,16 @@ def test_a_thinking_model_answers_after_its_reasoning_or_is_asked_to_answer_at_o
     assert (r.text, r.tok_out, asked) == ("4", 7, [(1050, True)])
     r = run(m.thinking(1000).ask("s", "long", max_tokens=50))
     assert (r.text, r.tok_in, r.tok_out, asked[1:]) == ("4", 10, 14, [(1050, True), (50, False)]) and not m.think
+
+
+def test_the_cards_sampling_is_used_for_the_first_answer_too():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "4"}}], "usage": {}})
+
+    m = Model("m", "http://x", cache=None, transport=httpx.MockTransport(handler)).thinking(0, temperature=0.7, top_k=20)
+    run(m.ask("s", "u", temperature=0.0, max_tokens=9))
+    assert (seen[0]["temperature"], seen[0]["top_k"], seen[0]["max_tokens"]) == (0.7, 20, 9)
+    assert not seen[0]["chat_template_kwargs"]["enable_thinking"]
