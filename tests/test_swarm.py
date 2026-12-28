@@ -935,3 +935,18 @@ def test_only_names_the_brief_leaves_open_are_forgiven(needs_sandbox):
             wrong = await grade(box, b, project_files(own, code | {"puppy_weigh": code["puppy_weigh"].replace("gained <= 0", "gained < 0")}), own=own)
             assert [k for k, v in wrong.units.items() if v] == ["puppy_weigh"]
     run(go())
+
+
+def test_the_second_tests_catch_what_the_first_let_pass(needs_sandbox):
+    from slm.swarm.bench.run import regrade, summary
+    from slm.swarm.bench.stronger import more
+
+    b = next(b for b in NEW if b.id == "boxes")
+    fns = {o.fn for x in NEW for o in x.plan().operations}
+    assert set(more(b)) <= fns
+    blind = b.gold() | {"box_fill": b.gold()["box_fill"].replace('db.find("contents", box=box["id"])', 'db.find("contents")')}
+    row = {"arm": "mono seed=0", "brief": "boxes", "worker": "m", "code": blind, "units": dict.fromkeys(blind, ""), "works": True, "visible": None, "tok_in": 0, "tok_out": 0,
+           "critical_tok": 0, "calls": 1}
+    got = run(regrade([row]))
+    assert [fn for fn, bad in got[0]["strong"].items() if bad] == ["box_fill"] and "changed" not in got[0]
+    assert summary(got)["units"] == 3 and summary(got)["later"] == {"strong": [0, 2], "open": [0, 2]}

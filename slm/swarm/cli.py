@@ -146,10 +146,11 @@ def report(files: list[Path], why: bool = typer.Option(False, help="Also show ev
 
 @app.command()
 def regrade(file: Path, out: Path) -> None:
-    """Score stored runs again, this time allowing other names where the brief leaves them open. Needs no model."""
+    """Score stored runs again: with the second hidden tests, and with other names allowed where the brief leaves them open. Needs no model."""
     from slm.swarm.bench.run import regrade as again
 
     rows = asyncio.run(again([json.loads(x) for x in file.read_text().splitlines()]))
+    typer.echo(f"{len(rows)} runs, {sum('changed' in r for r in rows)} whose first score came out differently")
     out.write_text("".join(json.dumps(r, default=str) + "\n" for r in rows))
 
 

@@ -323,10 +323,15 @@ class Grade:
     units: dict[str, str]
     base: dict[str, str]
     broken: str = ""
+    strong: dict[str, str] = field(default_factory=dict)  # the same with the second tests of stronger.py on top
 
     @property
     def works(self) -> bool:
         return not self.broken and not any(self.units.values()) and not any(self.base.values())
+
+    @property
+    def works_strong(self) -> bool:
+        return self.works and not any(self.strong.values())
 
     @property
     def unit_rate(self) -> float:
@@ -336,8 +341,11 @@ class Grade:
 async def grade(box: Sandbox, brief: Brief, files: dict[str, str], own: BackendPlan | None = None) -> Grade:
     """Hidden tests. Each one starts from empty tables, so one broken rule can't fail another rule's test. With the app's `own` plan, names that the
     brief left open may differ (see Names). Say so beside such a score, and give it for every arm."""
-    plan = brief.plan()
+    from slm.swarm.bench.stronger import more
+
+    plan, second = brief.plan(), more(brief)
     units = {o.fn: "not reached" for o in plan.operations}
+    strong = dict(units)
     base = {e.name: "not reached" for e in plan.entities}
     names = Names(plan, own)
     tables = ", ".join(q(x) for x in names.table.values())
@@ -368,9 +376,12 @@ async def grade(box: Sandbox, brief: Brief, files: dict[str, str], own: BackendP
                         eq(s, 401, f"{o.fn} signed out")
                     await src.test(t)
                 await one(units, o.fn, both)
+                strong[o.fn] = units[o.fn]
+                if not units[o.fn] and o.fn in second:
+                    await one(strong, o.fn, lambda f=second[o.fn]: f(t))
     except AppBroken as e:
-        return Grade(units, base, broken=str(e))
-    return Grade(units, base)
+        return Grade(units, base, str(e), strong)
+    return Grade(units, base, strong=strong)
 
 
 def reference_files(brief: Brief) -> dict[str, str]:

@@ -115,7 +115,7 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
     g = await grade(box, brief, files)
     if "plan" in row:
         row["open"] = await _open(box, brief, files, plan)
-    return row | {"works": g.works, "units": g.units, "base": g.base, "broken": g.broken, "visible": visible,
+    return row | {"works": g.works, "units": g.units, "strong": g.strong, "base": g.base, "broken": g.broken, "visible": visible,
                   "tok_in": ledger.total("tok_in"), "tok_out": ledger.total("tok_out"), "calls": len(ledger.calls),
                   "tok_cached": ledger.total("tok_cached"),
                   "critical_tok": critical, "model_s": round(ledger.total("seconds"), 1), "wall_s": round(build_s, 1),
@@ -125,19 +125,25 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
 async def _open(box: Sandbox, brief: Brief, files: dict[str, str], plan: BackendPlan) -> dict:
     """The second score of an app that planned itself: names that the brief leaves open may differ. With our own plan both scores are the same."""
     g = await grade(box, brief, files, own=plan)
-    return {"works": g.works, "units": g.units, "base": g.base}
+    return {"works": g.works, "units": g.units, "strong": g.strong, "base": g.base}
 
 
 async def regrade(rows: list[dict]) -> list[dict]:
-    """The second score for runs that were stored before there was one. No model is needed."""
+    """Both later scores for runs that were stored before there were any: with the second tests, and with other names allowed. No model is needed. The first
+    score stays as it was, and a run whose first score comes out differently now is marked, because then the tests are not repeatable."""
     briefs, gate = {b.id: b for b in FRESH + NEW + SAID + TOLD + WILD + KEPT}, asyncio.Semaphore(4)
     async with Sandbox() as box:
         async def one(r: dict) -> dict:
-            if "open" in r or "plan" not in r or not isinstance(r.get("code"), dict):
+            if r["arm"].split()[0] not in ("swarm", "mono") or "code" not in r or r["brief"] not in briefs:
                 return r
-            plan = BackendPlan.model_validate(r["plan"])
+            brief = briefs[r["brief"]]
+            plan = BackendPlan.model_validate(r["plan"]) if "plan" in r else brief.plan()
+            files = project_files(plan, r["code"], parse_arm(r["arm"])[1].db != "plain")
             async with gate:
-                return r | {"open": await _open(box, briefs[r["brief"]], project_files(plan, r["code"], parse_arm(r["arm"])[1].db != "plain"), plan)}
+                g = await grade(box, brief, files)
+                extra = {"open": await _open(box, brief, files, plan)} if "plan" in r else {}
+            changed = [fn for fn, bad in g.units.items() if bool(bad) != bool(r["units"].get(fn))]
+            return r | {"strong": g.strong} | extra | ({"changed": changed} if changed else {})
 
         return list(await asyncio.gather(*[one(r) for r in rows]))
 
@@ -176,9 +182,11 @@ def summary(rows: list[dict]) -> dict:
     cases = {k: [sum(r[k][i] for r in rows if k in r) for i in (0, 1)] for k in ("cases", "cases_after")}
     verdicts = Counter(k for r in rows for k, n in (r.get("verdicts") or {}).items() for _ in range(n))
     missed = sum(bool(v) and bool((r["visible"] or {}).get(k)) for r in rows for k, v in r["units"].items())
-    second = [r.get("open") or r for r in rows]
-    opened = {"open_works": sum(r["works"] for r in second), "open_units": sum(not v for r in second for v in r["units"].values()), "opened": any("open" in r for r in rows)}
-    return {**cases, **opened, "verdicts": dict(verdicts), "unseen": missed, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
+    later = {}
+    for name, some in (("strong", rows), ("open", [r.get("open") or r for r in rows])):
+        if all("strong" in r for r in some):
+            later[name] = [sum(r["works"] and not any(r["strong"].values()) for r in some), sum(not v for r in some for v in r["strong"].values())]
+    return {**cases, "later": later, "verdicts": dict(verdicts), "unseen": missed, "projects": len(rows), "works": sum(r["works"] for r in rows), "units": sum(units), "of": len(units),
             "tok_in": sum(r["tok_in"] for r in rows) / n, "tok_out": sum(r["tok_out"] for r in rows) / n,
             "critical": sum(r["critical_tok"] or r["tok_out"] for r in rows) / n, "calls": sum(r["calls"] for r in rows) / n}
 
@@ -186,7 +194,7 @@ def summary(rows: list[dict]) -> dict:
 def line(arm: str, model: str, rows: list[dict]) -> str:
     s = summary(rows)
     return (f"{model:22} {arm:58} works {s['works']}/{s['projects']}  endpoints {s['units']}/{s['of']}  "
-            + (f"(other names allowed: {s['open_works']}, {s['open_units']})  " if s["opened"] else "")
+            + "".join(f"({what}: {s['later'][k][0]}, {s['later'][k][1]})  " for k, what in (("strong", "stronger tests"), ("open", "and other names")) if k in s["later"])
             + f"in {s['tok_in']:.0f}  out {s['tok_out']:.0f}  longest chain {s['critical']:.0f}  calls {s['calls']:.1f}"
             + "".join(f"  {k.replace('_', ' ')} right {s[k][0]}/{s[k][1]}" for k in ("cases", "cases_after") if s[k][1])
             + f"  wrong but passed {s['unseen']}" + (f"  {s['verdicts']}" if s["verdicts"] else ""))

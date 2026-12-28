@@ -86,6 +86,9 @@ async def t_answer(t: T):
     eq(await t.run("team_answer", a, round=2, correct=10), {"round": 2, "correct": 10}, "sheet")
     eq((await t.row("team", a))["points"], 24, "with the bonus")
     await t.run("team_answer", await t.new("team", out=True), status=403, round=1, correct=1)
+    b = await t.new("team", points=0, out=False)
+    eq(await t.run("team_answer", b, round=1, correct=9), {"team": b, "correct": 9}, "another team")
+    eq((await t.row("team", b))["points"], 9, "no bonus")
 
 
 async def t_cheat(t: T):
@@ -100,6 +103,7 @@ async def t_table(t: T):
         await t.new("team", name=n, points=p, out=out)
     eq(await t.run("team_table"), [{"place": 1, "name": "B", "points": 9}, {"place": 2, "name": "A", "points": 7}, {"place": 2, "name": "C", "points": 7},
                                    {"place": 4, "name": "D", "points": 3}], "table")
+    eq(len(await t.rows("team")), 5, "teams")
 
 
 QUIZ = _brief(
@@ -150,6 +154,8 @@ async def t_roast(t: T):
     eq((await t.row("bean", b))["stock"], 6000, "stock")
     await t.run("bean_roast", b, status=409, grams=6001, day="2026-04-01")
     eq(await t.run("bean_roast", b, grams=101, day="2026-04-02"), {"grams": 85}, "rounded down")
+    eq(await t.run("bean_roast", b, grams=5899, day="2026-04-03"), {"grams": 5014}, "all of it")
+    eq((await t.row("bean", b))["stock"], 0, "empty")
 
 
 async def t_sell(t: T):
@@ -158,6 +164,8 @@ async def t_sell(t: T):
     await t.run("batch_sell", b, status=409, bags=2, day="2026-04-02")
     await t.run("batch_sell", b, status=410, bags=1, day="2026-05-02")
     eq(await t.run("batch_sell", b, bags=1, day="2026-05-01"), {"grams": 0}, "last day")
+    c = await t.new("batch", bean=await t.new("bean"), day="2026-04-01", grams=749)
+    await t.run("batch_sell", c, status=409, bags=3, day="2026-04-02")
 
 
 async def t_low(t: T):
@@ -168,6 +176,7 @@ async def t_low(t: T):
     await t.new("batch", bean=b, day="2026-04-01", grams=200)
     await t.new("batch", bean=b, day="2026-04-01", grams=300)
     eq(await t.run("bean_low", grams=1000), [{"country": "Brazil", "raw": 0, "roasted": 0}, {"country": "Kenya", "raw": 400, "roasted": 500}], "low")
+    eq([x["country"] for x in await t.run("bean_low", grams=900)], ["Brazil"], "exactly that many is enough")
 
 
 COFFEE = _brief(
@@ -221,6 +230,8 @@ async def t_climb(t: T):
     eq(await t.run("route_climb", r, climber="Bo", tries=4), {"score": 70}, "four tries")
     eq(await t.run("route_climb", r, climber="Cy", tries=30), {"score": 10}, "never less")
     await t.run("route_climb", await t.new("route", closed=True), status=410, climber="Ann", tries=1)
+    q = await t.new("route", points=25, closed=False)
+    eq(await t.run("route_climb", q, climber="Ann", tries=1), {"route": q, "score": 37}, "another route, rounded down")
 
 
 async def t_reset(t: T):
@@ -289,6 +300,7 @@ async def climb_leaders(db, top):
 async def t_lesson_price(t: T):
     for level, minutes, want in (("beginner", 60, 4000), ("beginner", 30, 2000), ("advanced", 60, 5000), ("advanced", 45, 3750)):
         eq(await t.run("lesson_price", await t.new("pupil", level=level), minutes=minutes), want, f"{level} {minutes}")
+    eq(await t.run("lesson_price", await t.new("pupil", level="beginner"), minutes=50), 3333, "rounded down")
 
 
 async def t_book(t: T):
@@ -297,6 +309,8 @@ async def t_book(t: T):
     eq((await t.row("pupil", p))["balance"], 1000, "balance")
     await t.run("pupil_book", p, status=409, day="2026-03-02", minutes=30)
     await t.run("pupil_book", p, status=402, day="2026-03-03", minutes=30)
+    q = await t.new("pupil", level="beginner", balance=2000)
+    eq(await t.run("pupil_book", q, day="2026-03-02", minutes=30), {"pupil": q, "price": 2000}, "another pupil, all they have")
 
 
 async def t_miss(t: T):
@@ -307,6 +321,8 @@ async def t_miss(t: T):
     eq(await t.run("lesson_miss", y, day="2026-03-09"), {"refund": 2000}, "late")
     eq(((await t.row("pupil", p))["balance"], (await t.row("lesson", x))["missed"]), (6101, True), "after")
     await t.run("lesson_miss", x, status=409, day="2026-03-08")
+    z = await t.new("lesson", pupil=p, day="2026-03-10", minutes=60, price=4001, missed=False)
+    eq(await t.run("lesson_miss", z, day="2026-03-10"), {"refund": 2000}, "rounded down")
 
 
 PIANO = _brief(
@@ -369,6 +385,8 @@ async def t_return(t: T):
     await t.run("loan_return", x, status=409, day="2026-09-04", damaged=False)
     q = await t.new("piece", away=True, fragile=False)
     eq(await t.run("loan_return", await t.new("loan", piece=q, until="2026-09-01", back=False), day="2026-08-01", damaged=False), {"late": 0, "fragile": False}, "early")
+    r = await t.new("piece", away=True, fragile=True)
+    eq(await t.run("loan_return", await t.new("loan", piece=r, until="2026-09-01", back=False), day="2026-09-01", damaged=False), {"late": 0, "fragile": True}, "still fragile")
 
 
 async def t_overdue(t: T):
@@ -376,6 +394,9 @@ async def t_overdue(t: T):
     for piece, m, u, back in ((p, "Oslo", "2026-05-01", False), (q, "Bonn", "2026-04-01", False), (p, "Rome", "2026-04-01", True), (q, "Kyiv", "2026-06-01", False)):
         await t.new("loan", piece=piece, museum=m, until=u, back=back)
     eq(await t.run("loan_overdue", day="2026-06-01"), [{"title": "Bowl", "museum": "Bonn", "days": 61}, {"title": "Vase", "museum": "Oslo", "days": 31}], "overdue")
+    for m, u in (("Aachen", "2026-04-15"), ("Zug", "2026-03-01")):
+        await t.new("loan", piece=p, museum=m, until=u, back=False)
+    eq([x["museum"] for x in await t.run("loan_overdue", day="2026-06-01")], ["Zug", "Bonn", "Aachen", "Oslo"], "order")
 
 
 MUSEUM = _brief(
@@ -430,6 +451,11 @@ async def t_play(t: T):
     eq(await t.run("room_play", r, team="Owls", size=4), {"room": r, "team": "Owls", "size": 4, "seconds": None, "hints": 0}, "game")
     await t.run("room_play", r, status=409, team="Bats", size=2)
     await t.run("room_play", await t.new("room", players=4), status=400, team="Bats", size=5)
+    q = await t.new("room", players=2)
+    eq(await t.run("room_play", q, team="Bats", size=2), {"room": q, "size": 2}, "another room")
+    h = await t.new("room", players=2)
+    await t.new("game", room=h, seconds=100)
+    await t.run("room_play", h, team="Bats", size=1)
 
 
 async def t_hint(t: T):
@@ -448,6 +474,8 @@ async def t_escape(t: T):
     await t.run("game_escape", g, status=409, seconds=10)
     h = await t.new("game", room=r, hints=1)
     eq(await t.run("game_escape", h, seconds=3541), {"escaped": False, "result": 3601}, "too late")
+    for seconds, ok in ((3600, True), (3601, False)):
+        eq(await t.run("game_escape", await t.new("game", room=r, hints=0), seconds=seconds), {"escaped": ok, "result": seconds}, "at the edge")
 
 
 ESCAPE = _brief(
@@ -515,6 +543,10 @@ async def t_expiring(t: T):
     for p, n, day in ((a, 3, "2026-05-08"), (b, 2, "2026-05-03"), (b, 4, "2026-05-03"), (a, 9, "2026-05-09"), (b, 1, "2026-04-30")):
         await t.new("gift", product=p, count=n, expires=day)
     eq(await t.run("gift_expiring", day="2026-05-01"), [{"name": "Milk", "expires": "2026-05-03", "count": 6}, {"name": "Rice", "expires": "2026-05-08", "count": 3}], "expiring")
+    await t.new("gift", product=a, count=5, expires="2026-05-01")
+    eq([(x["name"], x["count"]) for x in await t.run("gift_expiring", day="2026-05-01")], [("Rice", 5), ("Milk", 6), ("Rice", 3)], "on the day itself")
+    await t.new("gift", product=b, count=1, expires="2026-05-01")
+    eq([x["name"] for x in await t.run("gift_expiring", day="2026-05-01")], ["Milk", "Rice", "Milk", "Rice"], "by name on one date")
 
 
 PANTRY = _brief(
@@ -566,6 +598,7 @@ async def t_fare(t: T):
     d = await t.new("driver", rate=200)
     for km, night, want in ((1, False, 600), (5, False, 1400), (5, True, 1750), (0, False, 600), (3, True, 1250)):
         eq(await t.run("fare", d, km=km, night=night), want, f"{km} km")
+    eq(await t.run("fare", await t.new("driver", plate="Z9", rate=201), km=5, night=True), 1756, "rounded down")
 
 
 async def t_ride(t: T):
@@ -634,6 +667,11 @@ async def t_borrow(t: T):
     eq(await t.run("tool_borrow", x, neighbour="Di", since="2026-01-30", days=1), {"neighbour": "Di"}, "before it")
     await t.run("tool_borrow", x, status=409, neighbour="Ed", since="2026-01-20", days=40)
     await t.run("tool_borrow", x, status=400, neighbour="Ann", since="2026-06-01", days=1)
+    y = await t.new("tool", owner="Ann", name="Saw")
+    eq(await t.run("tool_borrow", y, neighbour="Bo", since="2026-02-01", days=3), {"tool": y}, "another tool")
+    await t.run("tool_borrow", y, status=409, neighbour="Cy", since="2026-01-30", days=2)
+    await t.new("borrowing", tool=y, neighbour="Di", since="2026-05-01", days=9, returned=True)
+    eq(await t.run("tool_borrow", y, neighbour="Cy", since="2026-05-02", days=2), {"neighbour": "Cy"}, "that one was returned")
 
 
 async def t_give(t: T):
@@ -708,6 +746,8 @@ async def t_match(t: T):
     eq(await t.run("player_match", a, opponent=b, result="loss"), {"change": -16}, "loss")
     await t.run("player_match", a, status=400, opponent=a, result="win")
     await t.run("player_match", a, status=404, opponent=999, result="win")
+    c, d = await t.new("player", rating=1250), await t.new("player", rating=1250)
+    eq(await t.run("player_match", c, opponent=d, result="win"), {"change": 16}, "equal ratings")
 
 
 async def t_undo(t: T):
@@ -789,6 +829,17 @@ async def t_bring(t: T):
     await t.run("kid_bring", b, status=507, day="2026-02-02", hour=9)
     eq(await t.run("kid_bring", b, day="2026-02-03", hour=9), {"came": 9}, "next day")
     await t.run("kid_bring", await t.new("kid", group=await t.new("group"), sick=True), status=403, day="2026-02-02", hour=8)
+    h, i = await t.new("group", places=2), await t.new("group", places=1)
+    k = [await t.new("kid", group=x, sick=False) for x in (h, h, i, h)]
+    for x in k[:3]:
+        eq(await t.run("kid_bring", x, day="2026-03-02", hour=8), {"kid": x}, "room for everyone")
+    await t.run("kid_bring", k[3], status=507, day="2026-03-02", hour=8)
+    await t.new("visit", kid=k[3], day="2026-03-01", came=8)
+    j = await t.new("group", places=1)
+    m, n = await t.new("kid", group=j, sick=False), await t.new("kid", group=j, sick=False)
+    await t.new("visit", kid=m, day="2026-03-02", came=8, went=9)
+    eq(await t.run("kid_bring", n, day="2026-03-02", hour=10), {"kid": n}, "the other one went home")
+    eq(await t.run("kid_bring", n, day="2026-03-03", hour=8), {"kid": n}, "and comes back")
 
 
 async def t_fetch(t: T):
@@ -799,6 +850,9 @@ async def t_fetch(t: T):
     await t.run("visit_fetch", v, status=409, hour=18)
     w = await t.new("visit", kid=await t.new("kid", group=await t.new("group")), day="2026-02-02", came=9)
     eq(await t.run("visit_fetch", w, hour=17), {"hours": 8, "cost": 7200}, "eight hours")
+    x = await t.new("visit", kid=await t.new("kid", group=await t.new("group")), day="2026-02-02", came=9)
+    await t.run("visit_fetch", x, status=400, hour=9)
+    eq(await t.run("visit_fetch", x, hour=10), {"hours": 1, "cost": 900}, "one hour")
 
 
 async def t_present(t: T):
@@ -807,6 +861,8 @@ async def t_present(t: T):
     for k, day, went in ((some[0], "2026-02-02", None), (some[1], "2026-02-02", None), (some[2], "2026-02-02", 12), (some[2], "2026-02-01", None)):
         await t.new("visit", kid=k, day=day, came=8, **({"went": went} if went else {}))
     eq(await t.run("group_present", day="2026-02-02"), [{"group": "Ants", "kids": [], "free": 3}, {"group": "Bees", "kids": ["Bo", "Cy"], "free": 2}], "present")
+    await t.new("group", name="Cats", places=9)
+    eq([x["group"] for x in await t.run("group_present", day="2026-02-02")], ["Ants", "Bees", "Cats"], "by name")
 
 
 DAYCARE = _brief(
