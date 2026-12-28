@@ -162,12 +162,14 @@ def _word(name: str) -> str:
 def kept_by_system(line: str, names: list[str]) -> list[str]:
     """The fields a line in other words leaves to the system: those named after "the system" in that sentence, or else the last one named before it.
     "It can be broken, and it can be out, which only the system changes" is about `out` alone."""
-    out = []
+    out, last = [], None
     for sentence in re.split(r"(?<=[.;])\s+", line):
         before, system, after = re.split(r"(the system)", sentence, maxsplit=1, flags=re.IGNORECASE) if re.search("the system", sentence, re.IGNORECASE) else (sentence, "", "")
         later = [n for n in names if re.search(_word(n), after, re.IGNORECASE)]
         at = {n: m.start() for n in names for m in re.finditer(_word(n), before, re.IGNORECASE)}
-        out += later or ([max(at, key=at.get)] if system and at else [])
+        nearest = max(at, key=at.get) if at else last  # "Its state is open or shut. It starts open and the system changes it."
+        out += later or ([nearest] if system and nearest else [])
+        last = later[-1] if later else nearest
     return out
 
 
@@ -185,12 +187,11 @@ def told_field(line: str, name: str, names: list[str] | None = None) -> str | No
 def as_rules_say(name: str, brief: list[str], taken: set[str]) -> str:
     """The word the brief uses for something a manager gave a longer name: `metres` for `deck_metres`, `voice` for `voice_id`. A name the brief contains stays,
     and so does one with two words that would do. `taken` are names that mean something else."""
-    text = " ".join(brief)
-    short = name.removesuffix("_id")
-    for x in (name, short):
-        if re.search(_word(x), text, re.IGNORECASE):
-            return x
+    text, short = " ".join(brief), name.removesuffix("_id")
     rules = " ".join(x for x in brief if ROUTE.search(x) or re.search("shared calculation", x, re.IGNORECASE))
+    for x in (name, short):
+        if "_" not in x and re.search(_word(x), text, re.IGNORECASE) or re.search(_word(x), rules, re.IGNORECASE):
+            return x
     fit = [x for x in dict.fromkeys(short.split("_")) if x not in taken and x not in RESERVED and len(x) > 2 and re.search(rf"\b{x}\b", rules)]
     return fit[0] if len(fit) == 1 else name
 

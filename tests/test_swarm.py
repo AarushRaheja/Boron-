@@ -963,3 +963,17 @@ def test_plan_names_and_options_follow_the_brief():
     got = with_read(raw, brief)
     assert got["entities"][0]["fields"] == ["metres int required", "broken bool default false", "out bool default false readonly", "note text"]
     assert got["operations"][0]["inputs"] == ["other int required", "rush bool required"]
+
+
+def test_plan_inputs_leave_out_what_a_rule_only_reads():
+    from slm.swarm.manager import with_read
+
+    brief = ["A breeder.", "A hall can be shut but is open to start with. It has a name and its seats, a whole number of at least 1.",
+             "There is a shared calculation called hall_fee. It gets the days and costs 5 for each of its seats and day.",
+             "POST /api/halls/{id}/resize with the new seats. A shut hall answers 409."]
+    raw = {"name": "x", "entities": [{"name": "hall", "fields": ["open bool default true", "name text", "seats int min 1", "old_seats int"]}],
+           "operations": [{"name": "hall_fee", "kind": "helper", "entity": "hall", "on": "one", "lines": [3], "inputs": ["days int", "seats int"]},
+                          {"name": "resize", "kind": "action", "entity": "hall", "on": "one", "lines": [4], "inputs": ["new_seats int", "hall int"]}]}
+    got = with_read(raw, brief)
+    assert got["entities"][0]["fields"] == ["shut bool default false", "name text required", "seats int min 1 required"]
+    assert {o["name"]: o["inputs"] for o in got["operations"]} == {"hall_fee": ["days int required"], "resize": ["seats int required min 1"]}

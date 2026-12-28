@@ -7,6 +7,7 @@ An arm is written as words: `swarm width=4 level=board repairs=1 seed=0`, `mono 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import random
 import time
@@ -222,9 +223,17 @@ def plan_differences(want: BackendPlan, got: BackendPlan) -> list[str]:
 async def plans(briefs: list[Brief], manager: Model, trained: bool, read: bool, backup: Model | None) -> list[dict]:
     """Planning alone: is every route served, by the right tables? `differs` leaves out bounds on fields the system sets, which change nothing."""
     async def one(b: Brief) -> dict:
-        ledger, row = Ledger(), {"brief": b.id, "broken": "", "differs": []}
+        ledger, row, asked = Ledger(), {"brief": b.id, "broken": "", "differs": []}, copy.copy(manager)
+        row["said"] = []
+
+        async def ask(*a, **k):
+            r = await manager.ask(*a, **k)
+            row["said"].append(r.text)
+            return r
+
+        asked.ask = ask
         try:
-            got = await make_plan(manager, b.lines(), ledger, trained=trained, read=read, backup=backup)
+            got = await make_plan(asked, b.lines(), ledger, trained=trained, read=read, backup=backup)
             row["differs"] = plan_differences(_plain(b.plan()), _plain(got))
             row["plan"] = plan_text(got)
         except PlanFailed as e:

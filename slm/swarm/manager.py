@@ -29,7 +29,7 @@ An input that is an id is int. Plain create, list and delete need no line.
 A thing that belongs to another, or is made for, by or at it, has a ref(thing) field named after it. What is needed or always given is required, also \
 when one sentence says so for several fields. What the system keeps, sets or changes is readonly, and only that.
 Fields and inputs have the names that the later lines use for them: `full` if a later line says "a full room answers 409", `litres` if it adds up the \
-litres. Everything a caller sends, gives or asks with is an input, also when the line has no word like "takes".
+litres. An input is what the caller sends. What a line looks up in a record or changes itself is no input.
 
 Example brief:
 1. A bike rental.
@@ -166,6 +166,35 @@ def _as_told(field: str, line: str, names: list[str], sent: bool = False) -> str
     return field if re.search(r" (?:readonly|required|default)\b", field) or " bool" in field and not sent else f"{field} required"
 
 
+def _inputs(op: dict, line: str, things: list[dict]) -> list[str]:
+    """What an operation takes, without what the manager only read in its rule: a field of the thing a calculation is about, or another thing, unless the line
+    speaks of its id. An input without limits has those of the field with the same name: whoever sends a length sends one the table can hold."""
+    own = {n for t in things if t["name"] == op["entity"] for n in _names(t["fields"])}
+    names, out = {t["name"] for t in things}, []
+    for f in op["inputs"]:
+        name, typ, *rest = f.split(" ")
+        if name not in line and len(short := own & set(name.split("_"))) == 1:
+            name = short.pop()  # `new_grams`, where the line says "the new grams" and the record has `grams`
+        f = " ".join([name, typ, *rest])
+        if op["kind"] == "helper" and name in own or name in names and not re.search(rf"\b(?:id|{name}_id)\b", re.sub(r"\{id\}", "", line)):
+            continue
+        same = {" ".join(re.findall(r" (?:min|max) -?\d+", x)) for t in things for x in t["fields"] if x.split(" ")[:2] == [name, typ]}
+        out.append(f + ("" if re.search(r" (?:min|max) ", f) or len(same) != 1 else same.pop().replace("  ", " ")))
+    return out
+
+
+def _turned(fields: list[str], line: str, brief: list[str]) -> list[str]:
+    """`closed` where the manager wrote `open bool default true`, if the line says that it may be closed and the rules speak of closed ones."""
+    rules, out = " ".join(x for x in brief if "/api/" in x or "hared calculation" in x), []
+    for f in fields:
+        name, *rest = f.split(" ")
+        if rest[0] == "bool" and " default true" in f and not re.search(rf"\b{name}\b", rules):
+            other = [x for x in re.findall(r"\b(?:may|can|could) be (\w+)", line) if x not in _names(fields) and re.search(rf"\b{x}\b", rules)]
+            f = f.replace(name, other[0], 1).replace(" default true", " default false") if len(other) == 1 else f
+        out.append(f)
+    return out
+
+
 def _names(fields: list[str]) -> list[str]:
     return [f.split(" ")[0] for f in fields]
 
@@ -175,7 +204,10 @@ def _renamed(fields: list[str], brief: list[str], others: set[str]) -> list[str]
     out: list[str] = []
     for f in fields:
         name, rest = f.split(" ", 1)
-        out.append(f"{as_rules_say(name, brief, others | set(_names(fields)) | set(_names(out)))} {rest}")
+        mine = set(_names(fields)) - {name}
+        if "_" in name and not re.search(rf"\b{name.replace('_', '[ _]')}\b", " ".join(brief), re.IGNORECASE) and mine & set(name.split("_")):
+            continue  # `old_grams` next to `grams`, in a brief that has no old grams
+        out.append(f"{as_rules_say(name, brief, others | mine | set(_names(out)))} {rest}")
     return out
 
 
@@ -198,6 +230,7 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         if line := line_of(e["name"], brief, got.unread):
             fields = [f for f in e["fields"] if " ref(" in f or named_in(line, f.split(" ")[0])] or e["fields"]
             others = [x["name"] for x in raw["entities"] if x is not e and f"ref({e['name']})" not in " ".join(x["fields"])] + list(got.things)
+            fields = _turned(fields, line, brief)
             linked = " ".join(fields)
             e["fields"] = [_as_told(f, line, _names(fields)) for f in fields] + [
                 f"{x} ref({x}) required" for x in dict.fromkeys(belongs_to(line, others)) if f"ref({x})" not in linked and not re.search(rf"(?:^| ){x} ", linked)]
@@ -222,6 +255,8 @@ def with_read(raw: dict, brief: list[str]) -> dict:
             o["inputs"] = [_as_told(f, brief[o["lines"][0] - 1], [], sent=True) for f in o["inputs"]]
     left = [o for o in mine if o["kind"] == "helper" and re.search(rf"\b{o['name']}\b", text)] if got.calls or got.open else \
            [o for o in mine if not done & set(o["lines"])]
+    for o in told + left:
+        o["inputs"] = _inputs(o, brief[min(max(o["lines"][0], 1), len(brief)) - 1], raw["entities"])
     raw["operations"] = ops + told + left
     return raw
 
@@ -332,7 +367,7 @@ def tidy(plan: BackendPlan, brief: list[str]) -> BackendPlan:
         text = brief[lines[0] - 1]
         named = re.search(ROUTE + "|Shared calculation ", text)
         said, after = (re.sub(r"\{[^{}]*\}", "", text), "") if lines[0] in free else (text, r"\btakes\b.*")
-        inputs = [f for f in o.inputs if re.search(rf"{after}\b{f.split(' ')[0]}\b", said)] if named else o.inputs
+        inputs = [f for f in o.inputs if re.search(rf"{after}\b{f.split(' ')[0].replace('_', '[ _]')}\b", said)] if named else o.inputs
         ops.append(o.model_copy(update={"lines": lines, "inputs": inputs}))
     helpers = {o.name for o in ops if o.kind == "helper"}
     ops = [o.model_copy(update={"uses": sorted([h for h in helpers if h != o.fn and re.search(rf"\b{h}\b", brief[o.lines[0] - 1])]

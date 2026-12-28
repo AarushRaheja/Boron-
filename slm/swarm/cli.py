@@ -118,7 +118,7 @@ def plans(briefs: str = "told", manager: str = "manager", url: str = URL, traine
                f"out {sum(r['tok_out'] for r in rows) / len(rows):.0f}")
     for r in rows if show else []:
         if r["broken"] or r["differs"]:
-            typer.echo(f"== {r['brief']} {r['calls']} {r['broken']}\n" + "\n".join([*r["differs"], r.get("plan", "")]))
+            typer.echo(f"== {r['brief']} {r['calls']} {r['broken']}\n" + "\n".join([*r["differs"], r.get("plan", ""), *(f"answer: {' | '.join(x.splitlines())}" for x in r["said"])]))
 
 
 @app.command()
