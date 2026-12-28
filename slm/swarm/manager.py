@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.reader import belongs_to, line_of, named_by_routes, named_in, read_brief, settle, singular, told_field
+from slm.swarm.reader import as_rules_say, belongs_to, line_of, named_by_routes, named_in, read_brief, settle, singular, told_field
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation, plural
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
@@ -27,7 +27,9 @@ Types: text, int (whole number), number, bool (true or false), date, enum(a,b,c)
 Options: required, unique, readonly (set by the system), default X (starts as X), min N (at least), max N (at most).
 An input that is an id is int. Plain create, list and delete need no line.
 A thing that belongs to another, or is made for, by or at it, has a ref(thing) field named after it. What is needed or always given is required, also \
-when one sentence says so for several fields. What the system keeps, sets or changes is readonly.
+when one sentence says so for several fields. What the system keeps, sets or changes is readonly, and only that.
+Fields and inputs have the names that the later lines use for them: `full` if a later line says "a full room answers 409", `litres` if it adds up the \
+litres. Everything a caller sends, gives or asks with is an input, also when the line has no word like "takes".
 
 Example brief:
 1. A bike rental.
@@ -151,13 +153,30 @@ async def add_missed(model: Model, raw: dict, brief: list[str], ledger: Ledger, 
     return raw
 
 
-def _as_told(field: str, line: str, sent: bool = False) -> str:
+def _as_told(field: str, line: str, names: list[str], sent: bool = False) -> str:
     """A field from a line in other words. What the system keeps can't be sent, and what has no value to start from and isn't called optional
-    has to be sent. Small models forget to write either down. An input is `sent` by definition."""
-    said = told_field(line, field.split(" ")[0])
+    has to be sent. Small models forget to write either down, or write it on the wrong field. An input is `sent` by definition."""
+    said = told_field(line, field.split(" ")[0], names)
     if said == "readonly" and not sent:
         return field if " readonly" in field else field.replace(" required", "") + " readonly"
-    return field if said == "optional" or re.search(r" (?:readonly|required|default)\b", field) or " bool" in field else f"{field} required"
+    if said in ("optional", "sent") or sent:
+        field = field.replace(" readonly", "")
+    if said == "optional":
+        return field.replace(" required", "")
+    return field if re.search(r" (?:readonly|required|default)\b", field) or " bool" in field and not sent else f"{field} required"
+
+
+def _names(fields: list[str]) -> list[str]:
+    return [f.split(" ")[0] for f in fields]
+
+
+def _renamed(fields: list[str], brief: list[str], others: set[str]) -> list[str]:
+    """Fields under the names the rules use. A name that another field or thing has already is not given twice."""
+    out: list[str] = []
+    for f in fields:
+        name, rest = f.split(" ", 1)
+        out.append(f"{as_rules_say(name, brief, others | set(_names(fields)) | set(_names(out)))} {rest}")
+    return out
 
 
 def with_read(raw: dict, brief: list[str]) -> dict:
@@ -171,11 +190,16 @@ def with_read(raw: dict, brief: list[str]) -> dict:
     for o in raw["operations"]:
         o["entity"] = new.get(o["entity"], o["entity"])
     for e in raw["entities"]:
+        others = {n for x in raw["entities"] if x is not e for n in [x["name"], *_names(x["fields"])]}
+        e["fields"] = _renamed(e["fields"], brief, others)
+    for o in raw["operations"]:
+        o["inputs"] = _renamed(o["inputs"], brief[slice(max(o["lines"][0] - 1, 0), o["lines"][0])], {e["name"] for e in raw["entities"]})
+    for e in raw["entities"]:
         if line := line_of(e["name"], brief, got.unread):
             fields = [f for f in e["fields"] if " ref(" in f or named_in(line, f.split(" ")[0])] or e["fields"]
             others = [x["name"] for x in raw["entities"] if x is not e and f"ref({e['name']})" not in " ".join(x["fields"])] + list(got.things)
             linked = " ".join(fields)
-            e["fields"] = [_as_told(f, line) for f in fields] + [
+            e["fields"] = [_as_told(f, line, _names(fields)) for f in fields] + [
                 f"{x} ref({x}) required" for x in dict.fromkeys(belongs_to(line, others)) if f"ref({x})" not in linked and not re.search(rf"(?:^| ){x} ", linked)]
     ops, _ = settle(got, brief, tuple(e["name"] for e in raw["entities"]))
     raw["entities"] = [{"name": n, "fields": f} for n, f in got.things.items()] + [e for e in raw["entities"] if singular(e["name"], list(got.things)) not in got.things]
@@ -189,13 +213,13 @@ def with_read(raw: dict, brief: list[str]) -> dict:
                [o for o in mine if o["kind"] != "helper" and o["lines"] == c["lines"]]
         entity, line = singular(c["things"], things), brief[c["lines"][0] - 1]
         # the record in the URL is not sent a second time, and no input is a list, so none is called what a table is called
-        inputs = [_as_told(f, line, sent=True) for f in (same[0]["inputs"] if same else []) 
+        inputs = [_as_told(f, line, [], sent=True) for f in (same[0]["inputs"] if same else []) 
                   if f.split(" ")[0] not in [*map(plural, things), *([entity, f"{entity}_id"] if c["on"] == "one" else [])]]
         told.append({k: v for k, v in c.items() if k != "things"} | {"entity": entity, "inputs": inputs})
     text = " ".join(brief)
     for o in mine:
         if o["kind"] == "helper" and 1 <= o["lines"][0] <= len(brief):
-            o["inputs"] = [_as_told(f, brief[o["lines"][0] - 1], sent=True) for f in o["inputs"]]
+            o["inputs"] = [_as_told(f, brief[o["lines"][0] - 1], [], sent=True) for f in o["inputs"]]
     left = [o for o in mine if o["kind"] == "helper" and re.search(rf"\b{o['name']}\b", text)] if got.calls or got.open else \
            [o for o in mine if not done & set(o["lines"])]
     raw["operations"] = ops + told + left

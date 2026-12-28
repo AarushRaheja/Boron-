@@ -155,16 +155,44 @@ def named_by_routes(got: Read, things: list[str]) -> dict[str, str]:
     return out
 
 
-def told_field(line: str, name: str) -> str | None:
-    """What a line in other words says about one of its fields: "readonly" if the system keeps it, "optional" if it may be left out."""
-    word = re.compile(rf"\b{name.replace('_', '[ _]')}\b", re.IGNORECASE)
+def _word(name: str) -> str:
+    return rf"\b{name.replace('_', '[ _]')}\b"
+
+
+def kept_by_system(line: str, names: list[str]) -> list[str]:
+    """The fields a line in other words leaves to the system: those named after "the system" in that sentence, or else the last one named before it.
+    "It can be broken, and it can be out, which only the system changes" is about `out` alone."""
+    out = []
     for sentence in re.split(r"(?<=[.;])\s+", line):
-        before, system, after = sentence.partition("the system") if "the system" in sentence else sentence.partition("The system")
-        if system and word.search(after if re.search(r"\w", after) else before):
-            return "readonly"
-        if word.search(sentence) and re.search(r"\b(?:optional|may|can be (?:left|empty)|not needed|if (?:any|given|known|there))\b", sentence, re.IGNORECASE):
-            return "optional"
-    return None
+        before, system, after = re.split(r"(the system)", sentence, maxsplit=1, flags=re.IGNORECASE) if re.search("the system", sentence, re.IGNORECASE) else (sentence, "", "")
+        later = [n for n in names if re.search(_word(n), after, re.IGNORECASE)]
+        at = {n: m.start() for n in names for m in re.finditer(_word(n), before, re.IGNORECASE)}
+        out += later or ([max(at, key=at.get)] if system and at else [])
+    return out
+
+
+def told_field(line: str, name: str, names: list[str] | None = None) -> str | None:
+    """What a line in other words says about one of its fields (`names` are all of them): "readonly" if the system keeps it, "optional" if it may be left
+    out, "sent" if it is named and neither holds. None if the line doesn't name it."""
+    if name in kept_by_system(line, names or [name]):
+        return "readonly"
+    clauses = [x for x in re.split(r"[.;,]\s|\band\b", line) if re.search(_word(name), x, re.IGNORECASE)]
+    if any(re.search(r"\b(?:optional|may|maybe|perhaps|can (?:be|have)|not needed|if (?:any|given|known|there))\b", x, re.IGNORECASE) for x in clauses):
+        return "optional"
+    return "sent" if clauses else None
+
+
+def as_rules_say(name: str, brief: list[str], taken: set[str]) -> str:
+    """The word the brief uses for something a manager gave a longer name: `metres` for `deck_metres`, `voice` for `voice_id`. A name the brief contains stays,
+    and so does one with two words that would do. `taken` are names that mean something else."""
+    text = " ".join(brief)
+    short = name.removesuffix("_id")
+    for x in (name, short):
+        if re.search(_word(x), text, re.IGNORECASE):
+            return x
+    rules = " ".join(x for x in brief if ROUTE.search(x) or re.search("shared calculation", x, re.IGNORECASE))
+    fit = [x for x in dict.fromkeys(short.split("_")) if x not in taken and x not in RESERVED and len(x) > 2 and re.search(rf"\b{x}\b", rules)]
+    return fit[0] if len(fit) == 1 else name
 
 
 def line_of(thing: str, brief: list[str], lines: list[int]) -> str:

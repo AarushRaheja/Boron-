@@ -950,3 +950,16 @@ def test_the_second_tests_catch_what_the_first_let_pass(needs_sandbox):
     got = run(regrade([row]))
     assert [fn for fn, bad in got[0]["strong"].items() if bad] == ["box_fill"] and "changed" not in got[0]
     assert summary(got)["units"] == 3 and summary(got)["later"] == {"strong": [0, 2], "open": [0, 2]}
+
+
+def test_plan_names_and_options_follow_the_brief():
+    from slm.swarm.manager import with_read
+
+    brief = ["A car ferry.",
+             "A crossing has the metres of deck there are. It can be broken, which it isn't at first, and it can be out, which only the system changes. Maybe it has a note as text.",
+             "POST /api/crossings/{id}/swap sends other, the id of a crossing, and rush (true or false). If the metres are 0 answer 409."]
+    raw = {"name": "x", "entities": [{"name": "crossing", "fields": ["deck_metres int", "broken bool default false readonly", "out bool default false", "note text required"]}],
+           "operations": [{"name": "swap", "kind": "action", "entity": "crossing", "on": "one", "lines": [3], "inputs": ["other_crossing_id int", "rush bool"]}]}
+    got = with_read(raw, brief)
+    assert got["entities"][0]["fields"] == ["metres int required", "broken bool default false", "out bool default false readonly", "note text"]
+    assert got["operations"][0]["inputs"] == ["other int required", "rush bool required"]

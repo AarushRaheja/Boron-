@@ -134,6 +134,8 @@ async def regrade(rows: list[dict]) -> list[dict]:
     briefs, gate = {b.id: b for b in FRESH + NEW + SAID + TOLD + WILD + KEPT}, asyncio.Semaphore(4)
     async with Sandbox() as box:
         async def one(r: dict) -> dict:
+            if "plan_failed" in r:
+                return r | {"strong": r["units"]}  # nothing was built, so nothing can pass
             if r["arm"].split()[0] not in ("swarm", "mono") or "code" not in r or r["brief"] not in briefs:
                 return r
             brief = briefs[r["brief"]]
