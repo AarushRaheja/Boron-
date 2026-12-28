@@ -139,6 +139,19 @@ def thing_of(calc: dict, brief: list[str], things: dict[str, list[str]]) -> str 
     return using[0] if len(using) == 1 else None
 
 
+def singular_of(table: str) -> str:
+    """`crossing` for `crossings`, when nothing but the route is known."""
+    ways = (re.sub("ies$", "y", table), re.sub("es$", "", table), re.sub("s$", "", table))
+    return next((x for x in ways if x != table and plural(x) == table), table)
+
+
+def sent_part(line: str) -> str:
+    """The part of a rule in other words that can say what the caller sends: the clause with the route, and every sentence that speaks of sending."""
+    parts = re.split(r"(?<=[.;:])\s+", re.sub(r"\{[^{}]*\}", "", line))
+    verbs = r"\b(?:send|sends|sent|pass|passes|takes|gets|gives|given|needs?|with|asks?|asked|must|required|called with)\b"
+    return " ".join(x for x in parts if ROUTE.search(re.sub(r"(/api/\w+)/{2,}", r"\1/", x)) or "/api/" in x or re.search(verbs, x, re.IGNORECASE))
+
+
 def singular(name: str, things: list[str]) -> str:
     """`raffles` where the table is `raffle`."""
     return next((x for x in things if name not in things and plural(x) == name), name)
@@ -179,7 +192,7 @@ def told_field(line: str, name: str, names: list[str] | None = None) -> str | No
     if name in kept_by_system(line, names or [name]):
         return "readonly"
     clauses = [x for x in re.split(r"[.;,]\s|\band\b", line) if re.search(_word(name), x, re.IGNORECASE)]
-    if any(re.search(r"\b(?:optional|may|maybe|perhaps|can (?:be|have)|not needed|if (?:any|given|known|there))\b", x, re.IGNORECASE) for x in clauses):
+    if any(re.search(r"\b(?:optional|may|maybe|perhaps|can (?:be|have)|not needed)\b|\bif (?:any|given|known|there is one)\s*(?:[),.;]|$)", x, re.IGNORECASE) for x in clauses):
         return "optional"
     return "sent" if clauses else None
 
@@ -190,7 +203,7 @@ def as_rules_say(name: str, brief: list[str], taken: set[str]) -> str:
     text, short = " ".join(brief), name.removesuffix("_id")
     rules = " ".join(x for x in brief if ROUTE.search(x) or re.search("shared calculation", x, re.IGNORECASE))
     for x in (name, short):
-        if "_" not in x and re.search(_word(x), text, re.IGNORECASE) or re.search(_word(x), rules, re.IGNORECASE):
+        if re.search(rf"\b{x}\b", text, re.IGNORECASE) or re.search(_word(x), rules, re.IGNORECASE):
             return x
     fit = [x for x in dict.fromkeys(short.split("_")) if x not in taken and x not in RESERVED and len(x) > 2 and re.search(rf"\b{x}\b", rules)]
     return fit[0] if len(fit) == 1 else name

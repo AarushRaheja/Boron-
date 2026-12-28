@@ -977,3 +977,23 @@ def test_plan_inputs_leave_out_what_a_rule_only_reads():
     got = with_read(raw, brief)
     assert got["entities"][0]["fields"] == ["shut bool default false", "name text required", "seats int min 1 required"]
     assert {o["name"]: o["inputs"] for o in got["operations"]} == {"hall_fee": ["days int required"], "resize": ["seats int required min 1"]}
+
+
+def test_a_right_plan_of_a_brief_in_free_words_stays_as_it_is():
+    from slm.swarm.bench.new import SAID
+    from slm.swarm.bench.run import _plain, plan_differences
+    from slm.swarm.bench.told import TOLD
+    from slm.swarm.manager import open_lines, parse_plan, plan_text, repair, tidy, with_read
+
+    for b in SAID + TOLD:
+        raw = parse_plan(plan_text(b.plan()), b.lines())
+        got = tidy(BackendPlan.model_validate(repair(with_read(raw, b.lines()))), b.lines())
+        assert plan_differences(_plain(b.plan()), _plain(got)) == [], b.id
+    assert open_lines(SAID[0].lines()).splitlines()[-3:] == ["calc hire_cost <thing> one 4", "do ski lend one 5", "do hire takeback one 6"]
+
+
+def test_code_that_fails_only_the_second_test_is_listed():
+    from slm.swarm.bench.dropped import dropped
+
+    row = {"brief": "a", "units": {"x": "", "y": "no", "z": ""}, "strong": {"x": "wrong order", "y": "no", "z": ""}, "code": {"x": "1", "y": "2", "z": "3"}}
+    assert dropped([row, row]) == {("a", "x"): [("wrong order", "1")]}

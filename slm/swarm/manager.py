@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.model import Ledger, Model
-from slm.swarm.reader import as_rules_say, belongs_to, line_of, named_by_routes, named_in, read_brief, settle, singular, told_field
+from slm.swarm.reader import as_rules_say, belongs_to, line_of, named_by_routes, named_in, read_brief, sent_part, settle, singular, singular_of, told_field
 from slm.swarm.spec import FIELD_PATTERN, BackendPlan, Example, Field, Operation, plural
 
 PLAN_SYSTEM = """You turn a numbered brief for a backend into a plan. Write the plan and nothing else, in this format:
@@ -54,6 +54,7 @@ do bike rent one 5
 ask bike busy all 6"""
 
 
+CALC = re.compile(r"[Ss]hared calculation (?:called |named )?(\w+)(?=[ :.,(])(?! for\b.*\bcalled\b)")
 PLAN_SHORT = "You turn a numbered brief for a backend into a plan."
 
 
@@ -107,6 +108,18 @@ def numbered(brief: list[str]) -> str:
 
 def plan_prompt(brief: list[str]) -> str:
     return f"Brief:\n{numbered(brief)}"
+
+
+def open_lines(brief: list[str]) -> str:
+    """The operations that code found in lines told in other words, for the manager to fill in. It then has no reason to make up others."""
+    got = read_brief(brief)
+    if not got.calls and not got.open:
+        return ""
+    heads = [(c["lines"][0], f"{'do' if c['kind'] == 'action' else 'ask'} {singular_of(c['things'])} {c['name']} {c['on']} {c['lines'][0]}") for c in got.open]
+    heads += [(i, f"calc {m.group(1)} <thing> one {i}") for i in got.unread if (m := CALC.search(brief[i - 1]))]
+    if not heads:
+        return "\n\nWrite only the things. The operations are known already."
+    return "\n\nWrite the things first. After them come these operations and no others, each followed by what its caller sends:\n" + "\n".join(x for _, x in sorted(heads))
 
 
 def split_brief(text: str) -> list[str]:
@@ -171,12 +184,15 @@ def _inputs(op: dict, line: str, things: list[dict]) -> list[str]:
     speaks of its id. An input without limits has those of the field with the same name: whoever sends a length sends one the table can hold."""
     own = {n for t in things if t["name"] == op["entity"] for n in _names(t["fields"])}
     names, out = {t["name"] for t in things}, []
+    said = sent_part(line) if op["kind"] != "helper" else line
     for f in op["inputs"]:
         name, typ, *rest = f.split(" ")
         if name not in line and len(short := own & set(name.split("_"))) == 1:
             name = short.pop()  # `new_grams`, where the line says "the new grams" and the record has `grams`
         f = " ".join([name, typ, *rest])
         if op["kind"] == "helper" and name in own or name in names and not re.search(rf"\b(?:id|{name}_id)\b", re.sub(r"\{id\}", "", line)):
+            continue
+        if not re.search(rf"\b{name.replace('_', '[ _]')}\b", said, re.IGNORECASE):
             continue
         same = {" ".join(re.findall(r" (?:min|max) -?\d+", x)) for t in things for x in t["fields"] if x.split(" ")[:2] == [name, typ]}
         out.append(f + ("" if re.search(r" (?:min|max) ", f) or len(same) != 1 else same.pop().replace("  ", " ")))
@@ -199,7 +215,7 @@ def _names(fields: list[str]) -> list[str]:
     return [f.split(" ")[0] for f in fields]
 
 
-def _renamed(fields: list[str], brief: list[str], others: set[str]) -> list[str]:
+def _renamed(fields: list[str], brief: list[str], others: set[str], line: str) -> list[str]:
     """Fields under the names the rules use. A name that another field or thing has already is not given twice."""
     out: list[str] = []
     for f in fields:
@@ -207,6 +223,9 @@ def _renamed(fields: list[str], brief: list[str], others: set[str]) -> list[str]
         mine = set(_names(fields)) - {name}
         if "_" in name and not re.search(rf"\b{name.replace('_', '[ _]')}\b", " ".join(brief), re.IGNORECASE) and mine & set(name.split("_")):
             continue  # `old_grams` next to `grams`, in a brief that has no old grams
+        if rest.startswith("int") and not re.search(rf"\b{name}\b", " ".join(brief)):  # `duration` for "lasts a number of weeks"
+            many = {x for x in re.findall(r"\b(?:number of|many) (\w+)", line) if x not in mine | others}
+            name = many.pop() if len(many) == 1 else name
         out.append(f"{as_rules_say(name, brief, others | mine | set(_names(out)))} {rest}")
     return out
 
@@ -223,9 +242,10 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         o["entity"] = new.get(o["entity"], o["entity"])
     for e in raw["entities"]:
         others = {n for x in raw["entities"] if x is not e for n in [x["name"], *_names(x["fields"])]}
-        e["fields"] = _renamed(e["fields"], brief, others)
+        e["fields"] = _renamed(e["fields"], brief, others, line_of(e["name"], brief, got.unread))
     for o in raw["operations"]:
-        o["inputs"] = _renamed(o["inputs"], brief[slice(max(o["lines"][0] - 1, 0), o["lines"][0])], {e["name"] for e in raw["entities"]})
+        line = brief[min(max(o["lines"][0], 1), len(brief)) - 1]
+        o["inputs"] = _renamed(o["inputs"], [line], {e["name"] for e in raw["entities"]}, line)
     for e in raw["entities"]:
         if line := line_of(e["name"], brief, got.unread):
             fields = [f for f in e["fields"] if " ref(" in f or named_in(line, f.split(" ")[0])] or e["fields"]
@@ -249,11 +269,10 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         inputs = [_as_told(f, line, [], sent=True) for f in (same[0]["inputs"] if same else []) 
                   if f.split(" ")[0] not in [*map(plural, things), *([entity, f"{entity}_id"] if c["on"] == "one" else [])]]
         told.append({k: v for k, v in c.items() if k != "things"} | {"entity": entity, "inputs": inputs})
-    text = " ".join(brief)
     for o in mine:
         if o["kind"] == "helper" and 1 <= o["lines"][0] <= len(brief):
             o["inputs"] = [_as_told(f, brief[o["lines"][0] - 1], [], sent=True) for f in o["inputs"]]
-    left = [o for o in mine if o["kind"] == "helper" and re.search(rf"\b{o['name']}\b", text)] if got.calls or got.open else \
+    left = [o for o in mine if o["kind"] == "helper" and re.search(rf"calculation\b.*\b{o['name']}\b", brief[min(max(o["lines"][0], 1), len(brief)) - 1])] if got.calls or got.open else \
            [o for o in mine if not done & set(o["lines"])]
     for o in told + left:
         o["inputs"] = _inputs(o, brief[min(max(o["lines"][0], 1), len(brief)) - 1], raw["entities"])
@@ -274,7 +293,7 @@ async def make_plan(model: Model, brief: list[str], ledger: Ledger, *, tries: in
                     return plan
     best, problems = None, "no answer"
     for who, short in ((model, trained), *([(backup, False)] if backup and (trained or backup is not model) else [])):
-        prompt, system = plan_prompt(brief), PLAN_SHORT if short else PLAN_SYSTEM
+        prompt, system = plan_prompt(brief) + (open_lines(brief) if read and not short else ""), PLAN_SHORT if short else PLAN_SYSTEM
         say = prompt
         for n in range(tries):
             r = await who.ask(system, say, seed=n, temperature=0.0 if n == 0 else 0.3, max_tokens=2000)
