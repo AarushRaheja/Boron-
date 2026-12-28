@@ -138,9 +138,12 @@ def readme(plan: BackendPlan) -> str:
         "Every table has create, list, read, change and delete under `/api/<table>`. Business rules:", *rows, ""])
 
 
-def project_files(plan: BackendPlan, code: dict[str, str] | None = None) -> dict[str, str]:
+def project_files(plan: BackendPlan, code: dict[str, str] | None = None, familiar: bool = False) -> dict[str, str]:
+    """`familiar` makes the database also accept filters and sorting the way other libraries write them."""
     code = code or {}
     files = {f"src/{n}": (RUNTIME / n).read_text() for n in RUNTIME_FILES}
+    if familiar:
+        files["src/db.py"] = files["src/db.py"].replace("\nFAMILIAR = False", "\nFAMILIAR = True")
     files["src/__init__.py"] = ""
     files["src/schema.py"] = "TABLES = " + pprint.pformat(plan.meta(), sort_dicts=False, width=110) + "\n"
     files["src/operations/__init__.py"] = operations_index(plan)

@@ -830,3 +830,49 @@ def test_the_cards_sampling_is_used_for_the_first_answer_too():
     run(m.ask("s", "u", temperature=0.0, max_tokens=9))
     assert (seen[0]["temperature"], seen[0]["top_k"], seen[0]["max_tokens"]) == (0.7, 20, 9)
     assert not seen[0]["chat_template_kwargs"]["enable_thinking"]
+
+
+FIND_ALL = """async def member_look(db):
+    names = lambda rows: "".join(r["name"] for r in rows)
+    return {
+        "gte": names(await db.find("members", credits__gte=2)), "lt": names(await db.find("members", credits__lt=2)),
+        "ne": names(await db.find("members", credits__ne=2)), "in": names(await db.find("members", credits__in=[1, 3])),
+        "none": names(await db.find("members", credits__isnull=True)), "some": names(await db.find("members", credits__is_not=None)),
+        "not_in": names(await db.find("members", credits__not_in=[1, 3])), "text": names(await db.find("members", name__iexact="A")),
+        "percent": names(await db.find("members", name__contains="%")),
+        "by": names(await db.find("members", order_by="-credits")), "two": names(await db.find("members", order_by=["credits", "-name"], limit=2)),
+        "day": str(await db.today())[:2]}"""
+
+
+def test_the_database_takes_familiar_filters_only_when_asked(needs_sandbox):
+    plan = BackendPlan(name="gym", entities=[{"name": "member", "fields": ["name text", "credits int"]}],
+                       operations=[{"name": "look", "kind": "query", "entity": "member", "on": "all", "inputs": [], "lines": [1]}])
+    rows = [{"name": "c", "credits": 3}, {"name": "a", "credits": 1}, {"name": "b", "credits": 2}, {"name": "x", "credits": None}]
+
+    async def look(familiar, code=FIND_ALL):
+        async with Sandbox() as box, box.app(project_files(plan, {"member_look": code}, familiar)) as app:
+            who, _ = await app.sign_up()
+            for r in rows:
+                await app.http.post("/api/members", json=r, headers=who)
+            r = await app.http.get("/api/members/look", headers=who)
+            return r.status_code, r.json()
+    status, got = run(look(True))
+    assert status == 200 and got == {"gte": "cb", "lt": "a", "ne": "cax", "in": "ca", "none": "x", "some": "cab", "not_in": "bx", "text": "a",
+                                     "percent": "", "by": "cbax", "two": "ab", "day": "20"}
+    assert run(look(False))[0] == 500
+    assert run(look(True, FIND_ALL.replace("credits__gte", "price__gte")))[0] == 500
+
+
+def test_a_restart_shows_one_fact_and_not_the_failed_code(needs_sandbox):
+    prompts = []
+
+    def answer(system, user, seed):
+        prompts.append((system, user))
+        return f"```python\nasync def {asked_for(user)}(db):\n    return 1 / 0\n```"
+
+    async def go():
+        async with Sandbox() as box:
+            await swarm(answer, box, width=1, repairs=1, restart=True, db="told")
+    run(go())
+    again = [u for _, u in prompts if "An earlier try" in u]
+    assert again and not any("Your last version" in u or "1 / 0" in u for u in again) and all("column__gte" in s for s, _ in prompts)

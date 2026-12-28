@@ -51,6 +51,15 @@ async def dock_income(db):
     return answer
 ```"""
 
+FIND = '  await db.find("tables", column=value, ...)      list of rows where the columns equal the values, ordered by id\n'
+FAMILIAR = '      also column__gte=value (gt, lt, lte, ne, in, isnull), and order_by="column" or "-column"\n'
+
+
+def instructions(db: str) -> str:
+    """What a worker is told. With db="told" also about the filters and sorting that `project_files(familiar=True)` accepts."""
+    return SYSTEM.replace(FIND, FIND + FAMILIAR) if db == "told" else SYSTEM
+
+
 # A trained worker already knows all of that, so it is only told which job it has. Saves about 500 tokens on every call.
 SHORT_SYSTEM = ("You write one async Python function for a backend, with db.get, db.find, db.insert, db.update, db.delete, "
                 "Fail and today(). Follow the rule exactly.")
@@ -72,6 +81,12 @@ def task_prompt(level: str, board: Board, op: Operation, brief: list[str]) -> st
     parts.append(f"Rule: {rule_text(op, brief)}\n" + (" ".join(args) + "\n" if args else "") +
                  f"Write:\n{op.signature()}:")
     return "\n\n".join(p for p in parts if p)
+
+
+def restart_prompt(base: str, facts: list[str], many: bool = False) -> str:
+    """A fresh start: what one check showed, and not the code that failed, which small models tend to repeat."""
+    fact = re.sub(r" at `.*", "", facts[0], flags=re.DOTALL) if facts else ""
+    return base + (f"\n\nAn earlier try by someone else was wrong. Running it showed:\n- {fact}\nRead the rule{'s' * many} again and write your own version from scratch." if fact else "")
 
 
 def retry_prompt(base: str, code: str | None, facts: list[str], review: str = "") -> str:

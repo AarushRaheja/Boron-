@@ -19,7 +19,7 @@ from slm.swarm.referee import Referee
 from slm.swarm.sandbox import Sandbox
 from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example
-from slm.swarm.worker import SYSTEM, extract_all, retry_prompt, whole_prompt
+from slm.swarm.worker import extract_all, instructions, restart_prompt, retry_prompt, whole_prompt
 
 Cases = dict[str, list[Example]]
 
@@ -65,10 +65,10 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
 
     async def attempt(prompt: str, seed: int, temp: float, fixes: dict[str, str] | None = None) -> tuple[Candidate, dict[str, str]]:
         """`fixes` is the code a repair is about: what the repair leaves out stays as it was, small models often send back only what they changed."""
-        r = await model.ask(SYSTEM, prompt, seed=seed, temperature=temp, max_tokens=cfg.max_tokens * len(plan.operations))
+        r = await model.ask(instructions(cfg.db), prompt, seed=seed, temperature=temp, max_tokens=cfg.max_tokens * len(plan.operations))
         ledger.add("mono", "", model.name, r)
         code = (fixes or {}) | extract_all(plan, r.text)
-        rep = await check(box, project_files(plan, code), plan, cases, probes) if code else Report(broken="no usable function")
+        rep = await check(box, project_files(plan, code, cfg.db != "plain"), plan, cases, probes) if code else Report(broken="no usable function")
         if cfg.probe and not rep.broken:
             rep.misses += [f"{op.fn} is missing, or its code can't be read" for op in plan.operations if op.fn not in code]
             rep.misses += [f"{op.fn}: {x}" for op in plan.operations if op.fn in code for x in slips(plan, op, rule_text(op, brief), code[op.fn])]
@@ -87,7 +87,8 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
         best = max(tried, key=lambda t: t[0].score())
         if best[0].ok:
             break
-        tried.append(await attempt(retry_prompt(base, best[0].code, best[0].report.facts()), cfg.seed + 100 + n, cfg.temperature, best[1]))
+        again = restart_prompt(base, best[0].report.facts(), many=True) if cfg.restart else retry_prompt(base, best[0].code, best[0].report.facts())
+        tried.append(await attempt(again, cfg.seed + 100 + n, cfg.temperature, best[1]))
         chain += last(1)
         chain += await arbitrate()
     code = max(tried, key=lambda t: t[0].score())[1]
@@ -97,7 +98,7 @@ async def mono(model: Model, box: Sandbox, cfg: SwarmConfig, plan: BackendPlan, 
             continue
 
         async def run(src: str, op: Operation = op) -> Candidate:
-            rep = await check(box, project_files(plan, {**code, op.fn: src}), plan, [c for c in cases if c[0].fn == op.fn],
+            rep = await check(box, project_files(plan, {**code, op.fn: src}, cfg.db != "plain"), plan, [c for c in cases if c[0].fn == op.fn],
                               [p for p in probes if p.op.fn == op.fn])
             if not rep.broken:
                 rep.misses += slips(plan, op, rule_text(op, brief), src)

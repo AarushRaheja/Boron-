@@ -35,10 +35,11 @@ from slm.swarm.scaffold import project_files
 from slm.swarm.spec import BackendPlan, Example, Operation
 from slm.swarm.worker import (
     SHORT_SYSTEM,
-    SYSTEM,
     BadCode,
     extract,
     extract_all,
+    instructions,
+    restart_prompt,
     retry_prompt,
     task_prompt,
     whole_prompt,
@@ -63,11 +64,15 @@ class SwarmConfig:
     seed: int = 0  # repeats of an experiment use different seeds; the first try is always greedy
     solve: int = 0  # how many workers work out a case by themselves before code is changed because of it, 0 for none
     doubt: int = 0  # answers in a row that must prefer a changed line before finished code gets it, 0 to not ask, see doubt.py
+    db: str = "plain"  # "accepts": the database takes price__gte=5 and order_by too, "told": and the workers know it
+    restart: bool = False  # a repair starts over from the rule and one fact, without seeing the code that failed
     trust_examples: bool = True  # False when a model wrote them: a case every worker "fails" alike is dropped
 
     def __post_init__(self) -> None:
         if self.level not in LEVELS:
             raise ValueError(f"level must be one of {LEVELS}")
+        if self.db not in ("plain", "accepts", "told"):
+            raise ValueError("db must be plain, accepts or told")
         if self.width < 1:
             raise ValueError("width must be at least 1")
 
@@ -116,10 +121,11 @@ class SwarmResult:
     ledger: Ledger
     critical_tokens: int  # output tokens on the longest chain of calls that had to wait for each other
     lessons: list[str]
+    familiar: bool = False
 
     @property
     def files(self) -> dict[str, str]:
-        return project_files(self.plan, self.code)
+        return project_files(self.plan, self.code, self.familiar)
 
     @property
     def ok(self) -> bool:
@@ -161,14 +167,14 @@ class Swarm:
         self.head, self.clock = head, {o.fn: head for o in plan.operations}
         units = await asyncio.gather(*[self._unit(op) for op in plan.operations])
         return SwarmResult(plan, dict(self.board.code), {u.fn: u for u in units}, self.ledger,
-                           max(self.clock.values(), default=0), list(self.board.lessons))
+                           max(self.clock.values(), default=0), list(self.board.lessons), self.cfg.db != "plain")
 
     async def _draft_all(self, n: int) -> tuple[dict[str, str], int]:
         """One call that writes every operation."""
         plan, cfg = self.board.plan, self.cfg
         if not plan.operations:  # the manager found no rules in the brief
             return {}, 0
-        r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else SYSTEM, whole_prompt(plan, self.brief) + NOTES * cfg.notes, seed=cfg.seed + n,
+        r = await self.worker.ask(SHORT_SYSTEM if cfg.trained else instructions(cfg.db), whole_prompt(plan, self.brief) + NOTES * cfg.notes, seed=cfg.seed + n,
                                   temperature=cfg.temperature if n else 0.0, max_tokens=cfg.max_tokens * len(plan.operations))
         self.ledger.add("together", "", self.worker.name, r)
         return extract_all(plan, r.text), r.tok_out
@@ -272,7 +278,7 @@ class Swarm:
             wait = r.tok_out
             base = retry_prompt(base, best.code, best.report.facts() if fix else [], r.text.strip())
         elif fix:
-            base = retry_prompt(base, fix.code, fix.report.facts())
+            base = restart_prompt(base, fix.report.facts()) if self.cfg.restart else retry_prompt(base, fix.code, fix.report.facts())
 
         async def one(stage: str, seed: int) -> tuple[Candidate, int]:
             temp = 0.0 if seed == 0 else self.cfg.temperature
@@ -288,7 +294,7 @@ class Swarm:
 
     async def _ask(self, model: Model, role: str, op: Operation, prompt: str, seed: int, temp: float, *,
                    system: str = "", max_tokens: int | None = None) -> Reply:
-        system = system or (SHORT_SYSTEM if self.cfg.trained and model is self.worker else SYSTEM)
+        system = system or (SHORT_SYSTEM if self.cfg.trained and model is self.worker else instructions(self.cfg.db))
         r = await model.ask(system, prompt, seed=seed, temperature=temp, max_tokens=max_tokens or self.cfg.max_tokens)
         self.ledger.add(role, op.fn, model.name, r)
         return r
@@ -303,7 +309,7 @@ class Swarm:
 
     async def _run(self, op: Operation, code: str, stage: str) -> Candidate:
         cases = [(op, ex) for ex in self.examples.get(op.fn, [])]
-        files = project_files(self.board.plan, {**self.board.code, op.fn: code})
+        files = project_files(self.board.plan, {**self.board.code, op.fn: code}, self.cfg.db != "plain")
         rep = await check(self.box, files, self.board.plan, cases, [self.probes[op.fn]] if op.fn in self.probes else None)
         if self.cfg.probe and not rep.broken:
             rep.misses += slips(self.board.plan, op, rule_text(op, self.brief), code)
