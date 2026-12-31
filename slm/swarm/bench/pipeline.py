@@ -83,7 +83,8 @@ BLOCKS = """Proven patterns, use one where it fits:
 - round a division up: -(-a // b)          share in whole numbers, rounded down: a * p // 100
 - return a row after changing it: return await db.update("tables", row["id"], column=value)"""
 PLAN_ASK = """You plan the code of a small backend with your team. For every rule below write at most 8 short numbered steps, in the order the code must do them. Plain words, \
-no code. Say what a hurried reader would miss. Start each rule with a line `## function_name`."""
+no code. Say what a hurried reader would miss. Sign-in, the types and limits of the inputs, and finding the row in the URL are already done before the function starts, so \
+never write a step for them. Name only the errors that the rule names. Start each rule with a line `## function_name`."""
 
 
 @dataclass
