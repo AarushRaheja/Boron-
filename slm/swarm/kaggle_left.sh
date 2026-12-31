@@ -23,13 +23,13 @@ finish() {
 
 git log -1 --format='code %H' | tee -a "$out/progress.txt"
 [ "$(nvidia-smi -L | wc -l)" -ge 2 ] || { say "STOPPED: this needs the accelerator 'GPU T4 x2'"; exit 1; }
-[ -s "$old" ] || { say "STOPPED: no saved runs at '$old'"; exit 1; }
+[ -s "$old" ] || say "no saved runs at '$old', so there will be no hint test"
 bash slm/swarm/kaggle.sh > "$out/setup.log" 2>&1 || { say "STOPPED: the setup failed"; tail -n 20 "$out/setup.log"; exit 1; }
 trap finish EXIT
 say "set up"
 
 timeout 4h bash slm/swarm/kaggle_bigger.sh "$out" RedHatAI/Qwen3.8-27B-INT4 Qwen/Qwen3.5-27B-GPTQ-Int4 stelterlab/Mistral-Small-24B-Instruct-2501-AWQ > "$out/bigger.log" 2>&1; say "bigger model: $?"
-timeout 90m bash slm/swarm/kaggle_hints.sh "$out" "$old" > "$out/hints.log" 2>&1; say "hints: $?"
+[ -s "$old" ] && timeout 90m bash slm/swarm/kaggle_hints.sh "$out" "$old" > "$out/hints.log" 2>&1; say "hints: $?"
 [ "${3:-}" = all ] || exit 0
 pkill -f 'port 800'; sleep 30
 
