@@ -147,9 +147,10 @@ def main() -> None:
     began = time.time()
     done = trainer.train()
     seconds, steps = time.time() - began, trainer.state.global_step
+    seen = max(1, round(len(rows) * (trainer.state.epoch or 0)))  # Unsloth packs short rows together, kept apart from each other, so steps say little
     model.save_pretrained(str(a.out))
     losses = [x["loss"] for x in trainer.state.log_history if "loss" in x]
-    meta = {"rows": len(rows), "dropped": dropped, "steps": steps, "seconds": round(seconds), "seconds_per_row": round(seconds / max(1, steps * a.batch), 2),
+    meta = {"rows": len(rows), "dropped": dropped, "steps": steps, "seconds": round(seconds), "rows_seen": seen, "seconds_per_row": round(seconds / seen, 2),
             "tokens_per_row": sum(sizes) // len(sizes), "longest": max(sizes), "peak_gb": round(torch.cuda.max_memory_reserved() / 2**30, 2),
             "loss_first": losses[:3], "loss_last": losses[-3:], "rank": a.rank, "lr": a.lr, "resume": a.resume, "mean_loss": round(done.training_loss, 4)}
     if a.pairs:

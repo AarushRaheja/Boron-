@@ -7,6 +7,7 @@
     python -m slm.swarm.train.pool rows  POOL RETRIES OUT [--tests TESTS]          coder.jsonl, pairs.jsonl, tester.jsonl and the rows of three specialists
     python -m slm.swarm.train.pool score POOL                                      how many rules and apps were right
     python -m slm.swarm.train.pool compare BEFORE AFTER                            the same, side by side, only on apps that both finished
+    python -m slm.swarm.train.pool compare-tests BEFORE AFTER                      the worked examples of two runs, only on apps that both finished
 
 An app has one, two or three rules, asked for in the prompt that the finished system uses, half of them with a planner's numbered steps. Every attempt is kept with its verdict. In the training rows
 the hint is gone: the model learns to give the corrected answer to the plain question. Apps from HELD on are never trained on.
@@ -156,7 +157,8 @@ def compare(before: list[dict], after: list[dict]) -> dict:
     rules = [(not a[s][fn], not b[s][fn]) for s in both for fn in a[s]]
     apps = [(not any(a[s].values()), not any(b[s].values())) for s in both]
     return {"apps": len(both), "rules": len(rules), "rules right before": sum(x for x, _ in rules), "after": sum(y for _, y in rules),
-            "won": sum(y and not x for x, y in rules), "lost": sum(x and not y for x, y in rules), "whole apps before": sum(x for x, _ in apps), "whole apps after": sum(y for _, y in apps)}
+            "won": sum(y and not x for x, y in rules), "lost": sum(x and not y for x, y in rules), "whole apps before": sum(x for x, _ in apps), "whole apps after": sum(y for _, y in apps),
+            "whole apps won": sum(y and not x for x, y in apps), "whole apps lost": sum(x and not y for x, y in apps)}
 
 
 def failed(row: dict) -> dict | None:
@@ -236,10 +238,14 @@ async def test(a: argparse.Namespace) -> None:
             return {"seed": row["seed"], "tests": out}
 
         await each([r for r in rows_of(a.pool) if any(any(t["wrong"].values()) for t in r["tries"])], work, a.out, a.parallel)
-    done = [x for r in rows_of(a.out) for x in r["tests"].values() if x]
+    print(f"{a.out.name}: {tests_score(rows_of(a.out))}")
+
+
+def tests_score(rows: list[dict]) -> str:
+    done = [x for r in rows for x in r["tests"].values() if x]
     firsts = [x[0] for x in done]
-    print(f"{a.out.name}: {len(done)} rules, first answers: {sum(x['right'].count(True) for x in firsts)} of {sum(x['found'] for x in firsts)} examples right, "
-          f"{sum(x['catches'] > 0 for x in firsts)} catch a wrong try. Good to learn from: {sum(any(map(good_tests, x)) for x in done)}")
+    return (f"{len(done)} rules, first answers: {sum(x['right'].count(True) for x in firsts)} of {sum(x['found'] for x in firsts)} examples right, "
+            f"{sum(x['catches'] > 0 for x in firsts)} catch a wrong try. Good to learn from: {sum(any(map(good_tests, x)) for x in done)}")
 
 
 def _whole(c: dict) -> dict:
@@ -300,7 +306,7 @@ def rows(pool: list[dict], retries: list[dict], tests: list[dict] = (), seed: in
 def main() -> None:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="do", required=True)
-    for name, args in {"solve": "pool model url", "hint": "pool model url out", "retry": "pool hints model url out", "test": "pool model url out", "rows": "pool retries out", "score": "pool", "compare": "pool out"}.items():
+    for name, args in {"solve": "pool model url", "hint": "pool model url out", "retry": "pool hints model url out", "test": "pool model url out", "rows": "pool retries out", "score": "pool", "compare": "pool out", "compare-tests": "pool out"}.items():
         s = sub.add_parser(name)
         for x in args.split():
             s.add_argument(x, type=str if x in ("model", "url") else Path)
@@ -315,6 +321,11 @@ def main() -> None:
         score(a.pool)
     elif a.do == "compare":
         print(json.dumps(compare(rows_of(a.pool), rows_of(a.out))))
+    elif a.do == "compare-tests":
+        before, after = rows_of(a.pool), rows_of(a.out)
+        both = {r["seed"] for r in before} & {r["seed"] for r in after}
+        for path, found in ((a.pool, before), (a.out, after)):
+            print(f"{path.name}: {tests_score([r for r in found if r['seed'] in both])}")
     elif a.do == "rows":
         a.out.mkdir(parents=True, exist_ok=True)
         for name, found in rows(rows_of(a.pool), rows_of(a.retries), rows_of(a.tests)).items():
