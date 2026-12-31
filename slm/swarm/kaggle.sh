@@ -18,7 +18,8 @@ gpu=$1 port=$2 model=$3; shift 3
 CUDA_VISIBLE_DEVICES=$gpu nohup /tmp/vllm/bin/vllm serve "$model" --port "$port" --dtype half --max-model-len 8192 \
   --gpu-memory-utilization 0.92 --max-num-seqs 64 --enable-prefix-caching --enable-prompt-tokens-details "$@" > "/tmp/serve-$port.log" 2>&1 & pid=$!
 for _ in $(seq 240); do curl -sf "localhost:$port/health" >/dev/null && { echo "$model ready on $port"; exit 0; }; kill -0 $pid 2>/dev/null || break; sleep 5; done
-tail -n 40 "/tmp/serve-$port.log"; exit 1
+cp "/tmp/serve-$port.log" "/tmp/serve-failed-$(basename "$model").log"  # the next model writes to the same file
+grep -v 'Traceback' "/tmp/serve-$port.log" | grep -E 'Error|error:|Exception|out of memory|not support' | cut -c1-600 | awk '!seen[$0]++' | head -n 20; tail -n 5 "/tmp/serve-$port.log"; exit 1
 S
 chmod +x /tmp/serve
 # Kaggle's container allows no namespaces. The notebook VM is thrown away afterwards and holds nothing of ours.
