@@ -1,4 +1,5 @@
 # Source this. `again <command ...>` runs it until it works, six times at most (TRIES), with a longer wait each time: one broken download must not end a run of hours.
+export UV_EXCLUDE_NEWER=${UV_EXCLUDE_NEWER:-2026-12-31T18:00:00Z}  # the versions that are known to fit together, whatever comes out later
 again() {
   local n wait=${AGAIN_WAIT:-5} tries=${TRIES:-6}
   for n in $(seq "$tries"); do

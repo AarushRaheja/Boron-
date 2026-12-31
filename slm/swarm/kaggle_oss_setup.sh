@@ -14,7 +14,7 @@ at = get('ggml-org/gpt-oss-20b-GGUF', 'gpt-oss-20b-MXFP4.gguf')
 if os.path.lexists('/tmp/gptoss.gguf'): os.remove('/tmp/gptoss.gguf')
 os.symlink(at, '/tmp/gptoss.gguf')"; echo "weights: $?" ) & weights=$!
 # llama.cpp ready-made: Ubuntu's compiler for the GPU is too old to build it
-[ -f /tmp/llama/convert_lora_to_gguf.py ] || again git clone -q --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama  # for convert_lora_to_gguf.py
+[ -f /tmp/llama/convert_lora_to_gguf.py ] || again git clone -q --depth 1 -c advice.detachedHead=false --branch b13842 https://github.com/ggml-org/llama.cpp /tmp/llama  # for convert_lora_to_gguf.py
 mkdir -p /tmp/mm/bin /tmp/llama/build/bin
 mamba() {  # two places that have it, so that one of them being down is not the end
   fetch https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 /tmp/mm.tar.bz2 && python3 -c "import tarfile; tarfile.open('/tmp/mm.tar.bz2').extractall('/tmp/mm')" && /tmp/mm/bin/micromamba --version && return
