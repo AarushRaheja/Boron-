@@ -21,9 +21,9 @@ import random
 import re
 from pathlib import Path
 
-from slm.swarm.bench.examples import FORMAT, STEPS, WRITER, _objects, _rule, sound
+from slm.swarm.bench.examples import FORMAT, WRITER, _objects, _rule, sound
 from slm.swarm.bench.hints import HINT_SYSTEM, leaks
-from slm.swarm.bench.pipeline import BLOCKS, SPECIALISTS, label
+from slm.swarm.bench.pipeline import BLOCKS, PLAN_ASK, SPECIALISTS, label
 from slm.swarm.bench.twin import judge_cases
 from slm.swarm.board import rule_text, table_line
 from slm.swarm.checks import Dropped, Report, _check
@@ -88,11 +88,13 @@ async def attempt(model: Model, box: Sandbox, task: Task, cases: dict, prompt: s
 
 
 async def plan_steps(model: Model, task: Task) -> dict[str, list[str]]:
-    async def one(op: Operation) -> tuple[str, list[str]]:
-        r = await model.ask(WRITER, f"{_rule(task.plan, op, task.brief)}\n\n{STEPS}", temperature=0.0, max_tokens=2000)
-        return op.fn, [re.sub(r"^\s*\d+[.)]\s*", "", x).strip() for x in r.text.splitlines() if re.match(r"\s*\d+[.)]\s", x)][:10]
-
-    return dict(await asyncio.gather(*[one(o) for o in task.plan.operations]))
+    """What one planner of the full systems writes, read the way they read it."""
+    ask = whole_prompt(task.plan, task.brief).replace("Write every function below, one after the other, in one code block.", "The rules:")
+    n = len(task.plan.operations)
+    r = await model.ask("You lead the planners. You settle every disagreement by the rule's own words.", f"{PLAN_ASK}\n\n{ask}", temperature=0.0, max_tokens=600 * n + 1500)
+    found = {fn: [re.sub(r"^\s*\d+[.)]\s*", "", x).strip() for x in part.splitlines() if re.match(r"\s*\d+[.)]\s", x)][:10]
+             for fn, part in re.findall(r"^#+\s*`?(\w+)`?.*?\n(.*?)(?=^#+\s|\Z)", r.text, re.MULTILINE | re.DOTALL)}
+    return {o.fn: found[o.fn] for o in task.plan.operations if found.get(o.fn)}
 
 
 async def each(seeds: list, work, out: Path, slots: int) -> None:
