@@ -780,7 +780,7 @@ def test_routes_told_in_other_words_come_from_the_brief_and_only_their_inputs_fr
     said = "thing charging_station\n  name text\nthing charge\n  station ref(charging_station)\ndo charging_station start one 3\n  plate text\n  plugs int\nask charge active all 4"
     got = run(make_plan(scripted(lambda *a: said), brief, Ledger()))
     assert [e.name for e in got.entities] == ["station", "charge"] and got.entities[1].fields == ["station ref(station)"]
-    assert [(o.fn, o.on, o.inputs) for o in got.operations] == [("station_start", "one", ["plate text required"]), ("station_busy", "all", [])]
+    assert [(o.fn, o.on, o.inputs) for o in got.operations] == [("station_start", "one", ["plate text required"]), ("station_busy", "all", ["day text required"])]
 
 
 def test_what_free_words_say_about_a_field_is_kept_even_if_the_model_forgets():

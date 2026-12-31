@@ -35,3 +35,11 @@ def test_an_example_that_never_reaches_the_rule_is_dropped():
     op, case = b.plan().op("guest_buy"), {"tables": {"guests": [{"id": 1, "name": "A", "stamps": 9, "free": 0}]}, "id": 1, "input": {"cups": 1}, "status": 200, "answer": {"id": 1, "free": 1}}
     assert sound(b.plan(), op, dict(case))
     assert not sound(b.plan(), op, case | {"input": {"cups": 0}, "status": 400})
+
+
+def test_inputs_in_a_url_come_back_when_the_manager_forgets_them():
+    from slm.swarm.manager import _in_url
+    line = "GET /api/crossings/sailings?port=&day= lists crossings to that port."
+    assert _in_url(line, ["port text required"], ["port text required", "day date required"]) == ["day date required"]
+    assert _in_url("POST /api/crossings/{id}/board with its plate. Is it full?", [], []) == []
+    assert _in_url("GET /api/songs/find?part= lists songs. The part is optional.", [], []) == ["part text"]

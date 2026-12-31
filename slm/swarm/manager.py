@@ -199,6 +199,14 @@ def _as_told(field: str, line: str, names: list[str], sent: bool = False) -> str
     return field if re.search(r" (?:readonly|required|default)\b", field) or " bool" in field and not sent else f"{field} required"
 
 
+def _in_url(line: str, inputs: list[str], fields: list[str]) -> list[str]:
+    """What the URL in a line names (`/sailings?port=&day=`) and the manager left out. A field of the same name says the type."""
+    query = re.search(r"/api/\S*?\?([\w=&{}]+)", line)
+    names = [x.split("=")[0] for x in query[1].split("&")] if query else []
+    types = {f.split(" ")[0]: f.split(" ")[1] for f in fields if " ref(" not in f}
+    return [_as_told(f"{n} {types.get(n, 'text')}", line, [], sent=True) for n in dict.fromkeys(names) if re.fullmatch(r"[a-z]\w*", n) and n not in _names(inputs)]
+
+
 def _inputs(op: dict, line: str, things: list[dict]) -> list[str]:
     """What an operation takes, without what the manager only read in its rule: a field of the thing a calculation is about, or another thing, unless the line
     speaks of its id. An input without limits has those of the field with the same name: whoever sends a length sends one the table can hold."""
@@ -293,6 +301,7 @@ def with_read(raw: dict, brief: list[str]) -> dict:
         # the record in the URL is not sent a second time, and no input is a list, so none is called what a table is called
         inputs = [_as_told(f, line, [], sent=True) for f in (same[0]["inputs"] if same else []) 
                   if f.split(" ")[0] not in [*map(plural, things), *([entity, f"{entity}_id"] if c["on"] == "one" else [])]]
+        inputs += _in_url(line, inputs, next((e["fields"] for e in raw["entities"] if e["name"] == entity), []))
         told.append({k: v for k, v in c.items() if k != "things"} | {"entity": entity, "inputs": inputs})
     for o in mine:
         if o["kind"] == "helper" and 1 <= o["lines"][0] <= len(brief):
