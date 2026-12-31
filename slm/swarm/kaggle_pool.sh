@@ -20,6 +20,7 @@ export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
 export SLOTS=${SLOTS:-12}  # questions a GPU answers at a time
 bash slm/swarm/kaggle_oss_setup.sh > "$out/oss-setup.log" 2>&1 || { say "STOPPED: no llama.cpp or weights"; tail -n 25 "$out/oss-setup.log"; exit 1; }
 say "set up"
+[ -z "${CHECK:-}" ] || bash slm/swarm/kaggle_check.sh "$root" || { touch /tmp/check-failed; exit 1; }
 
 both() {  # <minutes> <name> <command of pool.py, with -G for the GPU's number, FIRST for its first app and URL for its address>: one half on each GPU
   local pids=() g

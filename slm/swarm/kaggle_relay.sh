@@ -4,11 +4,12 @@
 #   bash slm/swarm/kaggle_relay.sh 3 <results folder>    complete systems, second half       needs run 1
 #   bash slm/swarm/kaggle_relay.sh 4 <results folder>    practice with the trained model, train again, test       needs runs 2 and 3
 #   bash slm/swarm/kaggle_relay.sh 5 <results folder>    pick the winner, final exam, final add-ons to keep       needs run 4 and SLM_SEALED
+#   bash slm/swarm/kaggle_relay.sh 6 <results folder>    the retrained model in the big systems, more rounds of the best       needs run 4, can run beside 5
 # A job is <training>:<system>. `none` is gpt-oss without training on the same server, T1 to T4 as in kaggle_train.sh, R2 is the second round.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 n=$1 root=$2 from=${FROM:-/kaggle/input}; out=$root/results-$n; mkdir -p "$out" /tmp/addons
-case $n in 4) most=690 ;; 5) most=660 ;; *) most=570 ;; esac  # Kaggle stops a run after 12 hours, and runs 1 to 3 have to fit in one week's 30
+case $n in 4) most=690 ;; 5) most=660 ;; 6) most=390 ;; *) most=570 ;; esac  # Kaggle stops a run after 12 hours, and runs 1 to 3 have to fit in one week's 30
 end=$((SECONDS + ${TOTAL_MIN:-$most} * 60))
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
 finish() {
@@ -60,7 +61,8 @@ job() {  # <training>:<system> [round]
   say "$name took $(((SECONDS - began) / 60)) minutes"
 }
 choose() { eval "$(python -m slm.swarm.bench.pick "$out" "$from" --env)"; say "best so far: $BEST, best without the 27B: $LAPTOP, best training: $TRAINED"; }
-again() { local round pick; for round in 2 3; do for pick in "$LAPTOP" "$BEST"; do [ $((end - SECONDS)) -gt 1500 ] && job "$pick" $round; done; done; }
+again() { local round pick; for round in $((n * 2 - 2)) $((n * 2 - 1)); do  # every run has its own round numbers, so all rounds count
+   for pick in "$LAPTOP" "$BEST"; do [ $((end - SECONDS)) -gt 1500 ] && job "$pick" $round; done; done; }
 
 carry() {  # what later runs need travels along, so that they need only the run right before them
   mkdir -p "$root/carried"
@@ -88,6 +90,10 @@ case $n in
   2) for j in T2:alone none:alone T2:small none:small T1:team27 T1:small T2:lean T3:small; do job $j; done; choose; again ;;
   3) for j in T2:team T3:team27 T2:evolving T4:evolving T4:team T4:alone none:lean none:team; do job $j; done; choose; again ;;
   4) choose; for j in "R2:${LAPTOP#*:}" "R2:${BEST#*:}" R2:alone R2:lean R2:small; do job "$j"; done; choose; again ;;
+  6)
+    choose
+    for s in evolving team team27; do [ -n "$(find -L "$from" -type d -path "*/results-4/R2-$s" 2>/dev/null | head -n 1)" ] && r=12 || r=1; job "R2:$s" $r; done
+    choose; again ;;
   5)
     [ -s "${SLM_SEALED:-}" ] || { say "STOPPED: the exam apps are missing"; exit 1; }
     choose; final=$BEST; mkdir -p "$out/final"

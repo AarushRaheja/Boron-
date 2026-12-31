@@ -26,8 +26,11 @@ if [ "$round" != 1 ]; then
   ln -sfn "$old" /tmp/parts/old
 fi
 
+[ "$round" = 1 ] && export CHECK=${CHECK-1}  # ten minutes that show whether training and serving work, before the hours are spent
 bash slm/swarm/kaggle_pool.sh "$out" || say "the practice stopped early, going on with what there is"
 stop
+[ ! -e /tmp/check-failed ] || { say "STOPPED: the check at the start failed, see CHECK.txt"; exit 1; }
+[ ! -e /tmp/no-prefer ] || todo=${todo/ prefer/}
 [ -x /tmp/swarm/bin/python ] && [ -x /tmp/unsloth/bin/python ] || { say "STOPPED: the setup failed"; exit 1; }
 rm -rf ~/.cache/huggingface/hub/models--RedHatAI--Qwen3.8-27B-INT4  # room on the disk for the model that is trained
 export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH SLOTS=${SLOTS:-12}; unset PYTHONPATH
