@@ -14,7 +14,7 @@ end=$((SECONDS + ${TOTAL_MIN:-$most} * 60))
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
 finish() {
   python3 -c 'import sys; sys.path.insert(0, "."); from slm.swarm.bench.pick import main; main()' "$out" "$from" 2>/dev/null | tee "$out/scoreboard.txt"
-  (cd "$root" && python3 -m zipfile -c "boron-$n.zip" "results-$n") && say "DONE. The file to send back: boron-$n.zip"
+  (cd "$root" && python3 -m zipfile -c "boron-$n.zip" "results-$n") && say "boron-$n.zip is written"
 }
 git log -1 --format='code %H' | tee "$out/progress.txt"
 gpus=$(nvidia-smi -L 2>/dev/null | wc -l); [ "$gpus" -ge 2 ] || { say "STOPPED: choose the accelerator GPU T4 x2 and save again"; exit 1; }

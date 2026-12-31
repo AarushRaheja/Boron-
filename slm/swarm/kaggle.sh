@@ -2,14 +2,14 @@
 # One-time setup on a Kaggle notebook (GPU T4 x2, internet on): Postgres, vLLM in its own venv, this package.
 # Then: serve <gpu> <port> <model> [vLLM flags], and `python -m slm.swarm bench ...` against that port.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.."; . slm/swarm/again.sh
 export DEBIAN_FRONTEND=noninteractive
-(apt-get update -qq && apt-get install -y -qq postgresql >/dev/null) & apt=$!
-pip install -q uv
-[ -n "${NO_VLLM:-}" ] || { uv venv -q /tmp/vllm --python 3.12 && uv pip install -q --python /tmp/vllm/bin/python vllm hf_transfer; } & vllm=$!  # NO_VLLM=1 saves eight minutes
-uv venv -q /tmp/swarm --python 3.13 && uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg & self=$!
+again packages postgresql & apt=$!
+again pip install -q uv
+[ -n "${NO_VLLM:-}" ] || { again uv venv -q /tmp/vllm --clear --python 3.12 && again uv pip install -q --python /tmp/vllm/bin/python vllm hf_transfer; } & vllm=$!  # NO_VLLM=1 saves eight minutes
+again uv venv -q /tmp/swarm --clear --python 3.13 && again uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg & self=$!
 wait $apt; wait $vllm; wait $self
-[ -n "${NO_VLLM:-}" ] || uv pip install -q --python /tmp/vllm/bin/python peft bitsandbytes typer httpx pydantic  # the same venv trains
+[ -n "${NO_VLLM:-}" ] || again uv pip install -q --python /tmp/vllm/bin/python peft bitsandbytes typer httpx pydantic  # the same venv trains
 service postgresql stop >/dev/null 2>&1 || true
 [ -n "${NO_VLLM:-}" ] || /tmp/vllm/bin/python -c "import vllm; print('vllm', vllm.__version__)"
 cat > /tmp/serve <<'S'

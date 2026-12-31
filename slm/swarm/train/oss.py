@@ -109,7 +109,17 @@ def main() -> None:
     from trl import SFTConfig, SFTTrainer
 
     t0 = time.time()
-    model, tok = FastLanguageModel.from_pretrained(a.resume or "unsloth/gpt-oss-20b", max_seq_length=a.max_len, dtype=None, load_in_4bit=True)
+    for tries in range(5):
+        try:
+            model, tok = FastLanguageModel.from_pretrained(a.resume or "unsloth/gpt-oss-20b", max_seq_length=a.max_len, dtype=None, load_in_4bit=True)
+            break
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception as e:  # a download that broke off goes on where it stopped
+            if tries == 4:
+                raise
+            print(f"the model did not load, trying again: {str(e)[:300]}", flush=True)
+            time.sleep(20)
     if not a.resume:
         model = FastLanguageModel.get_peft_model(model, r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0, bias="none", random_state=0,
                                                  target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], use_gradient_checkpointing="unsloth")

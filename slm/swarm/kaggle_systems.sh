@@ -6,8 +6,9 @@
 # "before". NAME is the folder for the results, SEED the round.
 # Ollama keeps one or two models in memory and swaps them by itself. Systems run one after the other, so a time limit costs the last ones only.
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.."; . slm/swarm/again.sh
 root=$1; shift; out=$root/${NAME:-boron-systems}; mkdir -p "$out"; todo=${*:-lean small evolving team team27}
+install_ollama() { fetch https://ollama.com/install.sh /tmp/ollama.sh && timeout 20m sh /tmp/ollama.sh && command -v ollama; }
 at=http://127.0.0.1:11500 limit=$((SECONDS + ${LIMIT_MIN:-480} * 60))
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
 finish() { tail -n 400 /tmp/ollama.log > "$out/ollama.log" 2>/dev/null; (cd "$root" && python3 -m zipfile -c "${ZIP:-boron-systems}.zip" "${NAME:-boron-systems}") && say "DONE. The one file to send back: ${ZIP:-boron-systems}.zip"; }
@@ -17,9 +18,9 @@ if [ -z "${SKIP_SETUP:-}" ]; then
   [ "$(nvidia-smi -L | wc -l)" -ge 2 ] || { say "STOPPED: choose the accelerator 'GPU T4 x2' and run it again"; exit 1; }
   say "setting up, about five minutes"
   { export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq postgresql zstd pciutils > /dev/null; service postgresql stop || true
-    pip install -q uv && { [ -x /tmp/swarm/bin/python ] || uv venv -q /tmp/swarm --python 3.13; } && uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg
-    command -v ollama || curl -fsSL https://ollama.com/install.sh | sh; } > "$out/setup.log" 2>&1
+    again packages postgresql zstd pciutils; service postgresql stop || true
+    again pip install -q uv && { [ -x /tmp/swarm/bin/python ] || again uv venv -q /tmp/swarm --clear --python 3.13; } && again uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg
+    command -v ollama || again install_ollama; } > "$out/setup.log" 2>&1
   command -v ollama > /dev/null || { say "STOPPED: Ollama did not install"; tail -n 20 "$out/setup.log"; exit 1; }
   export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
 fi
@@ -41,7 +42,7 @@ want=; [ -n "${LLAMA:-}" ] || want=gpt-oss:20b
 [[ " $todo " =~ \ (small|team|team27)\  ]] && want="$want qwen3.8:27b-q4_K_M"
 [[ " $todo " == *" team "* ]] && want="$want mistral-small:24b-instruct-2501-q4_K_M"
 for m in $want; do
-  say "fetching $m"; timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
+  say "fetching $m"; TRIES=4 again timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
 done
 if [ "$small" = gemma12 ] && [[ " $todo " == *" small "* ]]; then
   if timeout 10m curl -sf $at/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"gemma4:12b","reasoning_effort":"none","max_tokens":20,"messages":[{"role":"user","content":"Say yes."}]}' | grep -q '"content":"[^"]'; then
@@ -54,7 +55,7 @@ if [ -n "${LLAMA:-}" ]; then
   files= ids= n=0
   for a in ${ADAPTERS:-}; do
     dir=${a#*=}
-    [ -f "$dir/adapter.gguf" ] || /tmp/unsloth/bin/python ${LLAMA_CONVERT:-/tmp/llama/convert_lora_to_gguf.py} --base-model-id unsloth/gpt-oss-20b --outfile "$dir/adapter.gguf" "$dir" > "$out/convert-${a%%=*}.log" 2>&1 ||
+    [ -f "$dir/adapter.gguf" ] || TRIES=3 again /tmp/unsloth/bin/python ${LLAMA_CONVERT:-/tmp/llama/convert_lora_to_gguf.py} --base-model-id unsloth/gpt-oss-20b --outfile "$dir/adapter.gguf" "$dir" > "$out/convert-${a%%=*}.log" 2>&1 ||
       { say "STOPPED: the add-on for ${a%%=*} did not convert"; tail -n 15 "$out/convert-${a%%=*}.log"; exit 1; }
     files="$files${files:+,}$dir/adapter.gguf"; ids="$ids ${a%%=*}=$n"; n=$((n + 1))
   done

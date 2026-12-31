@@ -3,14 +3,14 @@
 # One committed run on two T4s, under two hours. Every stage has a time limit and keeps what it has, and the zip is written in any case.
 #   SHARD=1 bash slm/swarm/kaggle_pool.sh <results folder>      SHARD 1, 2, 3 ...: every account makes other apps
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.."; . slm/swarm/again.sh
 root=$1 shard=${SHARD:?which part, 1 to 9} teacher=RedHatAI/Qwen3.8-27B-INT4; out=$root/pool-$shard; mkdir -p "$out"
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
 finish() {
   for log in /tmp/oss-*.log /tmp/serve-8003.log; do [ -f "$log" ] && tail -n 200 "$log" > "$out/$(basename "$log")"; done
   for f in pool again; do for g in 0 1; do [ -s "$out/$f-$g.jsonl" ] && python -m slm.swarm.train.pool score "$out/$f-$g.jsonl"; done; done 2>/dev/null
   for g in 0 1; do echo "rows from GPU $g"; python -m slm.swarm.train.pool rows "$out/pool-$g.jsonl" "$out/again-$g.jsonl" "/tmp/rows-$g" --tests "$out/tests-$g.jsonl"; done 2>/dev/null
-  (cd "$root" && python3 -m zipfile -c "pool-$shard.zip" "pool-$shard") && say "DONE. The one file to send back: pool-$shard.zip"
+  (cd "$root" && python3 -m zipfile -c "pool-$shard.zip" "pool-$shard") && [ -z "${INSIDE:-}" ] && say "DONE. The one file to send back: pool-$shard.zip"
 }
 git log -1 --format='code %H' | tee -a "$out/progress.txt"
 [ "$(nvidia-smi -L | wc -l)" -ge 2 ] || { say "STOPPED: this needs the accelerator 'GPU T4 x2'"; exit 1; }
@@ -41,6 +41,7 @@ students
 both "${SOLVE_MIN:-45}" solve "solve $out/pool-G.jsonl gpt-oss URL --apps 1000 --start FIRST --tries 1 --more 3 --parallel $SLOTS"
 MORE=$off; both "${TEST_MIN:-15}" tests "test $out/pool-G.jsonl gpt-oss URL $out/tests-G.jsonl --parallel $SLOTS"; MORE=
 nobody llama-server
+TRIES=4 again timeout 25m /tmp/vllm/bin/python -c "from huggingface_hub import snapshot_download as get; get('$teacher', ignore_patterns=['original/*', '*.pth', '*.gguf'])" > "$out/teacher-download.log" 2>&1 || say "the 27B did not download completely"
 if setsid /tmp/serve 0,1 8003 $teacher --tensor-parallel-size 2 --max-model-len 12288 --max-num-seqs 16 --kv-cache-dtype float16 --limit-mm-per-prompt '{"image":0,"video":0}' > "$out/teacher.log" 2>&1; then
   say "the 27B answers"
   for g in 0 1; do timeout "${HINT_MIN:-8}m" python -m slm.swarm.train.pool hint "$out/pool-$g.jsonl" $teacher http://localhost:8003 "$out/hints-$g.jsonl" --parallel 16 2>&1 | tail -n 3; done

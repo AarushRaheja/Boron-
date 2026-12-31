@@ -27,7 +27,7 @@ if [ "$round" != 1 ]; then
 fi
 
 [ "$round" = 1 ] && export CHECK=${CHECK-1}  # ten minutes that show whether training and serving work, before the hours are spent
-bash slm/swarm/kaggle_pool.sh "$out" || say "the practice stopped early, going on with what there is"
+INSIDE=1 bash slm/swarm/kaggle_pool.sh "$out" || say "the practice stopped early, going on with what there is"
 stop
 [ ! -e /tmp/check-failed ] || { say "STOPPED: the check at the start failed, see CHECK.txt"; exit 1; }
 [ ! -e /tmp/no-prefer ] || todo=${todo/ prefer/}
