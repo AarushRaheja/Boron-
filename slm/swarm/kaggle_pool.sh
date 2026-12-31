@@ -27,6 +27,7 @@ both() {  # <minutes> <name> <command of pool.py, with -G for the GPU's number, 
     SLM_BODY='{"reasoning_effort":"low"}' SLM_ROOM=800 timeout "$1m" python -m slm.swarm.train.pool $(sed "s/-G/-$g/g; s/FIRST/$(((shard * 2 + g - 2) * 10000))/; s#URL#http://localhost:810$g#" <<< "$3") > "$out/$2-$g.log" 2>&1 & pids+=($!)
   done
   for g in 0 1; do wait "${pids[$g]}"; say "$2, GPU $g: code $? (0 is finished, 124 is the time limit)"; tail -n 3 "$out/$2-$g.log" | cut -c1-600; done
+  wc -l "$out"/{pool,tests,again}-[01].jsonl 2>/dev/null | grep -v total  # apps so far
 }
 students() { /tmp/ossserve 0 8100 & local a=$!; /tmp/ossserve 1 8101 && wait $a || { say "STOPPED: gpt-oss was not served"; exit 1; }; }
 nobody() { pkill -f "$1"; for _ in $(seq 40); do [ "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | sort -n | tail -n 1)" -lt 600 ] && return; sleep 3; done; say "a GPU did not empty"; }
