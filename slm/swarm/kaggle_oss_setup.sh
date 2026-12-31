@@ -9,7 +9,7 @@ uv pip install -q --python /tmp/unsloth/bin/python "unsloth==2026.12.18" "transf
 ( /tmp/unsloth/bin/python -c "
 from huggingface_hub import hf_hub_download as get
 import os
-os.symlink(get('ggml-org/gpt-oss-20b-GGUF', 'gpt-oss-20b-mxfp4.gguf'), '/tmp/gptoss.gguf')"; echo "weights: $?" ) & weights=$!
+os.symlink(get('ggml-org/gpt-oss-20b-GGUF', 'gpt-oss-20b-MXFP4.gguf'), '/tmp/gptoss.gguf')"; echo "weights: $?" ) & weights=$!
 # llama.cpp ready-made: Ubuntu's compiler for the GPU is too old to build it
 [ -d /tmp/llama ] || git clone -q --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama  # for convert_lora_to_gguf.py
 mkdir -p /tmp/mm /tmp/llama/build/bin
@@ -32,3 +32,4 @@ echo "gpt-oss did not start on $port"; tail -n 25 "/tmp/oss-$port.log"; exit 1
 S
 chmod +x /tmp/ossserve
 wait $weights
+[ -s /tmp/gptoss.gguf ] || { echo "the weights to serve did not arrive"; exit 1; }

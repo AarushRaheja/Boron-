@@ -4,7 +4,7 @@
 #   2. The add-on in llama.cpp on GPU 0, the plain model on GPU 1. The rows teach answering without reasoning, so a served add-on shows at once.
 #   3. Requests that switch the add-on on and off, as the full systems do.
 #   4. Both write the same practice apps for ten minutes: how fast is the collection in kaggle_pool.sh?
-#   bash slm/swarm/kaggle_oss_trial.sh <results folder>
+#   bash slm/swarm/kaggle_oss_trial.sh <results folder>      QUICK=1 leaves out the long rows and trains for four minutes, to test only the serving
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 out=$1; mkdir -p "$out"
@@ -29,17 +29,19 @@ for i in range(40):  # one long question each, up to about 6,000 tokens
     long.append({"messages": m})
 Path(sys.argv[1], "long.jsonl").write_text("".join(json.dumps(x) + "\n" for x in long))
 P
-CUDA_VISIBLE_DEVICES=0 timeout 45m /tmp/unsloth/bin/python slm/swarm/train/oss.py "$out/rows.jsonl" "$out/adapter" --minutes 10 > "$out/train.log" 2>&1 & train=$!
+CUDA_VISIBLE_DEVICES=0 timeout 45m /tmp/unsloth/bin/python slm/swarm/train/oss.py "$out/rows.jsonl" "$out/adapter" --minutes "$([ -n "${QUICK:-}" ] && echo 4 || echo 10)" > "$out/train.log" 2>&1 & train=$!
 until grep -q "^loaded" "$out/train.log" 2>/dev/null || ! kill -0 $train 2>/dev/null; do sleep 5; done  # the download, once
 grep "^loaded" "$out/train.log"
+[ -n "${QUICK:-}" ] && { /tmp/ossserve 1 8101 || exit 1; say "the plain model is served"; }
 for len in 4096 3072; do
+  [ -n "${QUICK:-}" ] && break
   CUDA_VISIBLE_DEVICES=1 timeout 15m /tmp/unsloth/bin/python slm/swarm/train/oss.py "$out/long.jsonl" "$out/long-$len" --max-len $len --steps 3 --longest > "$out/long-$len.log" 2>&1
   say "rows up to $len tokens: $?"; grep -E "^TRAINED|OutOfMemory" "$out/long-$len.log" | tail -n 1 | cut -c1-700
   grep -q "^TRAINED" "$out/long-$len.log" && break
 done
 wait $train; code=$?; say "training: $code"
 grep -E "rows,|^TRAINED" "$out/train.log" || tail -n 30 "$out/train.log" | cut -c1-600
-/tmp/ossserve 1 8101 & plain=$!
+{ [ -n "${QUICK:-}" ] || /tmp/ossserve 1 8101; } & plain=$!
 /tmp/ossserve 0 8100 "$out/adapter"; served=$?
 wait $plain || exit 1
 [ $served = 0 ] || say "the add-on was not served"
