@@ -185,7 +185,7 @@ class Run:
             asked[s.brief.id] = [(int(n), q.strip()) for n, q in re.findall(r"^\W*(?:LINE )?(\d+)\W+(.+\?)", text, re.MULTILINE | re.IGNORECASE) if 1 <= int(n) <= len(s.lines)][:4]
 
         await self.each(questions)
-        person, exact = await self.crew.get("person"), {b.id: b for b in NEW}
+        person, exact = await self.crew.get("person"), {b.id: b for b in [*NEW, *SETS["sealed"]]}
 
         async def answers(s: State) -> None:
             known = exact.get(s.brief.id.removesuffix("_said"), s.brief).lines()
@@ -537,7 +537,7 @@ async def main(v: argparse.Namespace) -> None:
                 total["held back, wrong"] += sum(bool(own.strong.get(fn, "x")) for fn in s.held)
                 total["held back, right"] += sum(not own.strong.get(fn, "x") for fn in s.held)
                 total += s.count
-                print(s.brief.id, "".join("0" if x else "1" for x in g.strong.values()), dict(by_role), {fn: x for fn, x in s.how.items() if x != "lead"}, s.failed, flush=True)
+                print(s.brief.id, "".join("0" if x else "1" for x in g.strong.values()), dict(by_role), {} if s.brief.split == "sealed" else {fn: x for fn, x in s.how.items() if x != "lead"}, s.failed, flush=True)
         print(json.dumps({"system": v.system, **total, "minutes": round((time.time() - t0) / 60, 1), "model swaps": crew.swaps, "swap seconds": round(crew.swap_s)}, indent=1))
 
 

@@ -18,12 +18,13 @@ from typing import Any
 from slm.swarm.bench.core import Brief
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.bench.new import NEW, SAID
+from slm.swarm.bench.sealed import load
 from slm.swarm.bench.twin import case_text, matches
 from slm.swarm.model import Ledger, Model
 from slm.swarm.spec import BackendPlan, Operation
 from slm.swarm.worker import whole_prompt
 
-SETS = {"fresh": FRESH, "new": NEW, "said": SAID}
+SETS = {"fresh": FRESH, "new": NEW, "said": SAID, "sealed": load(), "sealed_said": load(told=True)}
 WRITER = """You write worked examples that test one rule of a small backend. You never write the backend's code. You work every answer out from the rule's own words, \
 step by step, and check it twice, because a wrong example does more harm than none."""
 FORMAT = """Write exactly {count} worked examples for this rule. Aim each one at a different mistake that a careless programmer would make: a limit's exact edge, a row that must \
