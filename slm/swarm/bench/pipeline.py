@@ -73,7 +73,7 @@ SPECIALISTS = {
     "list": "\n\nYou are the team's specialist for lists and reports. Decide first which rows count, then build the answer, then sort by every key the rule names.",
     "amount": "\n\nYou are the team's specialist for calculations with money, amounts and dates. Work in the order the rule gives and round only where it says so.",
 }
-# Patterns that were each run against real tables (tests/swarm/test_pipeline.py). They are shapes to copy, not code that is imported.
+# Patterns that were each run against real tables (tests/swarm/test_systems.py). They are shapes to copy, not code that is imported.
 BLOCKS = """Proven patterns, use one where it fits:
 - days between two dates: (later - earlier).days          a date some days later: day + datetime.timedelta(days=n)
 - two periods overlap when both ends are included: a_start <= b_end and b_start <= a_end
