@@ -93,6 +93,9 @@ class Model:
         if body["temperature"]:
             body["top_p"] = 0.95
         body |= self.sampling
+        # Models switch their reasoning in their own ways, and some reason in every call, so the settings and the room for it come from outside.
+        body |= json.loads(os.environ.get("SLM_BODY", "{}"))
+        body["max_tokens"] += int(os.environ.get("SLM_ROOM", 0))
         if schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
         path = None
