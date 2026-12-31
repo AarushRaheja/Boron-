@@ -81,3 +81,13 @@ def test_a_pair_teaches_only_the_answers_and_is_dropped_whole_when_one_side_is_t
     got, dropped = oss.pairs(Letters(), [row], 1000)
     assert dropped == 0 and [s["labels"][:3] for s in got[0]["sides"]] == [[-100] * 3] * 2 and got[0]["sides"][0]["labels"][3] != -100
     assert oss.pairs(Letters(), [row], 120) == ([], 1)
+
+
+def test_right_rules_from_different_tries_make_one_right_answer_without_reasoning():
+    seed = next(s for s in range(50) if len(app(s)[0].plan.operations) == 2)
+    task, _ = app(seed)
+    one, two = (o.fn for o in task.plan.operations)
+    got = rows([{"seed": seed, "steps": {}, "tries": [attempt(task, one), attempt(task, two)]}], [])
+    assert len(got["coder"]) == 1 and got["coder"][0]["thinking"] == ""
+    assert all(task.gold[fn].strip() in got["coder"][0]["messages"][-1]["content"] for fn in (one, two))
+    assert not rows([{"seed": seed, "steps": {}, "tries": [attempt(task, one)] * 2}], [])["coder"]

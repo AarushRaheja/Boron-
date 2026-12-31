@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What training and serving gpt-oss-20B on two T4s needs, next to kaggle.sh: a venv with Unsloth, llama.cpp, and the weights to serve.
-# Leaves /tmp/unsloth (venv), /tmp/llama (llama.cpp), /tmp/gptoss.gguf and the command `ossserve <gpu> <port> [adapter folder]`.
+# Leaves /tmp/unsloth (venv), /tmp/llama (llama.cpp), /tmp/gptoss.gguf and the command `ossserve <gpu> <port> [adapter folder]`; with SLOTS=12 it answers 12 questions at a time out of one shared memory, not 4.
 set -uo pipefail
 uv venv -q /tmp/unsloth --python 3.12
 # one call for all of them: installed one after the other, they end up with versions that don't fit together
@@ -20,13 +20,13 @@ printf '#!/usr/bin/env bash\nexec /tmp/lc/bin/llama-server --device CUDA0 "$@"\n
 /tmp/lc/bin/llama-server --version 2>&1 | tail -n 3
 cat > /tmp/ossserve <<'S'
 #!/usr/bin/env bash
-gpu=$1 port=$2 adapter=${3:-}; extra=()
+gpu=$1 port=$2 adapter=${3:-}; extra=(-np 4); [ -n "${SLOTS:-}" ] && extra=(-np "$SLOTS" --kv-unified)
 if [ -n "$adapter" ]; then
   [ -f "$adapter/adapter.gguf" ] || /tmp/unsloth/bin/python /tmp/llama/convert_lora_to_gguf.py --base-model-id unsloth/gpt-oss-20b --outfile "$adapter/adapter.gguf" "$adapter" > "$adapter/convert.log" 2>&1 ||
     { echo "the adapter did not convert"; tail -n 15 "$adapter/convert.log"; exit 1; }
-  extra=(--lora "$adapter/adapter.gguf")
+  extra+=(--lora "$adapter/adapter.gguf")
 fi
-CUDA_VISIBLE_DEVICES=$gpu setsid nohup /tmp/llama/build/bin/llama-server -m /tmp/gptoss.gguf --port "$port" -ngl 99 -c 32768 -np 4 --jinja "${extra[@]}" > "/tmp/oss-$port.log" 2>&1 < /dev/null & pid=$!
+CUDA_VISIBLE_DEVICES=$gpu setsid nohup /tmp/llama/build/bin/llama-server -m /tmp/gptoss.gguf --port "$port" -ngl 99 -c 32768 --jinja "${extra[@]}" > "/tmp/oss-$port.log" 2>&1 < /dev/null & pid=$!
 for _ in $(seq 120); do curl -sf "localhost:$port/health" > /dev/null && { echo "gpt-oss ready on $port $adapter"; exit 0; }; kill -0 $pid 2>/dev/null || break; sleep 5; done
 echo "gpt-oss did not start on $port"; tail -n 25 "/tmp/oss-$port.log"; exit 1
 S

@@ -265,6 +265,9 @@ def rows(pool: list[dict], retries: list[dict], tests: list[dict] = (), seed: in
         hard = round(len(wrong) / len(r["tries"]), 2)
         # its own answer to the plain question where there is one, with its reasoning; else the one it found with a hint, whose reasoning speaks of the hint
         good = [(t, t["thought"]) for t in right] or [(t, "") for t in fixed if not any(t["wrong"].values())]
+        if not good:  # no try was right as a whole, but every rule was right in some try: each was judged alone, so together they are right
+            parts = {fn: t["code"][fn] for t in [*fixed, *r["tries"]] for fn, bad in t["wrong"].items() if not bad}
+            good = [({"code": parts}, "")] if len(parts) == len(plan.operations) else []
         messages = [{"role": "system", "content": instructions("told")}, {"role": "user", "content": ask}]
 
         def answer(code: dict[str, str]) -> dict:
