@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Collects what every trained gpt-oss-20B learns from: practice apps it tries itself, trusted cases that judge each rule, hints from the 27B, second tries.
+# One committed run on two T4s, under two hours. Every stage has a time limit and keeps what it has, and the zip is written in any case.
+#   SHARD=1 bash slm/swarm/kaggle_pool.sh <results folder>      SHARD 1, 2, 3 ...: every account makes other apps
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+root=$1 shard=${SHARD:?which part, 1 to 4} teacher=RedHatAI/Qwen3.8-27B-INT4; out=$root/pool-$shard; mkdir -p "$out"
+say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
+finish() {
+  for log in /tmp/oss-*.log /tmp/serve-8003.log; do [ -f "$log" ] && tail -n 200 "$log" > "$out/$(basename "$log")"; done
+  for f in pool again; do for g in 0 1; do [ -s "$out/$f-$g.jsonl" ] && python -m slm.swarm.train.pool score "$out/$f-$g.jsonl"; done; done 2>/dev/null
+  (cd "$root" && python3 -m zipfile -c "pool-$shard.zip" "pool-$shard") && say "DONE. The one file to send back: pool-$shard.zip"
+}
+git log -1 --format='code %H' | tee -a "$out/progress.txt"
+[ "$(nvidia-smi -L | wc -l)" -ge 2 ] || { say "STOPPED: this needs the accelerator 'GPU T4 x2'"; exit 1; }
+trap finish EXIT
+bash slm/swarm/kaggle.sh > "$out/setup.log" 2>&1 || { say "STOPPED: the setup failed"; tail -n 20 "$out/setup.log"; exit 1; }
+export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
+bash slm/swarm/kaggle_oss_setup.sh > "$out/oss-setup.log" 2>&1 || { say "STOPPED: no llama.cpp or weights"; tail -n 25 "$out/oss-setup.log"; exit 1; }
+say "set up"
+
+both() {  # <minutes> <name> <command of pool.py, with -G for the GPU's number, FIRST for its first app and URL for its address>: one half on each GPU
+  local pids=() g
+  for g in 0 1; do
+    SLM_BODY='{"reasoning_effort":"low"}' SLM_ROOM=800 timeout "$1m" python -m slm.swarm.train.pool $(sed "s/-G/-$g/g; s/FIRST/$(((shard * 2 + g - 2) * 10000))/; s#URL#http://localhost:810$g#" <<< "$3") > "$out/$2-$g.log" 2>&1 & pids+=($!)
+  done
+  for g in 0 1; do wait "${pids[$g]}"; say "$2, GPU $g: code $? (0 is finished, 124 is the time limit)"; tail -n 3 "$out/$2-$g.log" | cut -c1-600; done
+}
+students() { /tmp/ossserve 0 8100 & local a=$!; /tmp/ossserve 1 8101 && wait $a || { say "STOPPED: gpt-oss was not served"; exit 1; }; }
+nobody() { pkill -f "$1"; for _ in $(seq 40); do [ "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | sort -n | tail -n 1)" -lt 600 ] && return; sleep 3; done; say "a GPU did not empty"; }
+
+students
+both "${SOLVE_MIN:-45}" solve "solve $out/pool-G.jsonl gpt-oss URL --apps 1000 --start FIRST --parallel 4"
+both "${TEST_MIN:-15}" tests "test $out/pool-G.jsonl gpt-oss URL $out/tests-G.jsonl --parallel 4"
+nobody llama-server
+if setsid /tmp/serve 0,1 8003 $teacher --tensor-parallel-size 2 --max-model-len 12288 --max-num-seqs 16 --kv-cache-dtype float16 --limit-mm-per-prompt '{"image":0,"video":0}' > "$out/teacher.log" 2>&1; then
+  say "the 27B answers"
+  for g in 0 1; do timeout 8m python -m slm.swarm.train.pool hint "$out/pool-$g.jsonl" $teacher http://localhost:8003 "$out/hints-$g.jsonl" --parallel 16 2>&1 | tail -n 3; done
+  nobody vllm; students
+  both "${RETRY_MIN:-15}" retry "retry $out/pool-G.jsonl $out/hints-G.jsonl gpt-oss URL $out/again-G.jsonl --parallel 4"
+else
+  say "the 27B did not start, so there are no hints"; tail -n 20 "$out/teacher.log"
+fi

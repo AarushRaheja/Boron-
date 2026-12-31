@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# What training and serving gpt-oss-20B on two T4s needs, next to kaggle.sh: a venv with Unsloth, llama.cpp built for the T4, and the weights to serve.
+# What training and serving gpt-oss-20B on two T4s needs, next to kaggle.sh: a venv with Unsloth, llama.cpp, and the weights to serve.
 # Leaves /tmp/unsloth (venv), /tmp/llama (llama.cpp), /tmp/gptoss.gguf and the command `ossserve <gpu> <port> [adapter folder]`.
 set -uo pipefail
 uv venv -q /tmp/unsloth --python 3.12
-uv pip install -q --python /tmp/unsloth/bin/python unsloth || exit 1
-uv pip install -q --python /tmp/unsloth/bin/python --upgrade --no-deps "transformers==4.57.6" "tokenizers>=0.22.0,<=0.23.0" "trl==0.22.2" "torchao>=0.16.0" || exit 1
-uv pip install -q --python /tmp/unsloth/bin/python gguf mistral_common sentencepiece
+# one call for all of them: installed one after the other, they end up with versions that don't fit together
+uv pip install -q --python /tmp/unsloth/bin/python "unsloth==2026.12.18" "transformers==4.57.6" "trl==0.22.2" "torchao>=0.16.0" gguf mistral_common sentencepiece || exit 1
 /tmp/unsloth/bin/python -c "import torch, transformers, trl, peft; print('torch', torch.__version__, 'transformers', transformers.__version__, 'trl', trl.__version__, 'peft', peft.__version__)"
 ( /tmp/unsloth/bin/python -c "
 from huggingface_hub import hf_hub_download as get
 import os
 os.symlink(get('ggml-org/gpt-oss-20b-GGUF', 'gpt-oss-20b-mxfp4.gguf'), '/tmp/gptoss.gguf')"; echo "weights: $?" ) & weights=$!
-export PATH=/usr/local/cuda/bin:$PATH
-command -v nvcc || { echo "no nvcc, installing"; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nvidia-cuda-toolkit > /dev/null; }
-nvcc --version | tail -n 2
-[ -d /tmp/llama ] || git clone -q --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama
-git -C /tmp/llama log -1 --format='llama.cpp %h %cd'
-( cmake -S /tmp/llama -B /tmp/llama/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF &&
-  cmake --build /tmp/llama/build --target llama-server -j 4 ) > /tmp/llama-build.log 2>&1 || { echo "llama.cpp did not build"; tail -n 25 /tmp/llama-build.log; }
+# llama.cpp ready-made: Ubuntu's compiler for the GPU is too old to build it
+[ -d /tmp/llama ] || git clone -q --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama  # for convert_lora_to_gguf.py
+mkdir -p /tmp/mm /tmp/llama/build/bin
+curl -fsSL https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 | python3 -c "import sys, tarfile; tarfile.open(fileobj=sys.stdin.buffer, mode='r|bz2').extractall('/tmp/mm')"
+CONDA_OVERRIDE_CUDA=12.9 /tmp/mm/bin/micromamba create -y -q -r /tmp/mm/root -p /tmp/lc -c conda-forge --override-channels 'llama.cpp=13842=cuda129*' 2>&1 | tail -n 5
+printf '#!/usr/bin/env bash\nexec /tmp/lc/bin/llama-server --device CUDA0 "$@"\n' > /tmp/llama/build/bin/llama-server; chmod +x /tmp/llama/build/bin/llama-server
+[ -x /tmp/lc/bin/llama-server ] || { echo "no llama.cpp"; exit 1; }
+/tmp/lc/bin/llama-server --version 2>&1 | tail -n 3
 cat > /tmp/ossserve <<'S'
 #!/usr/bin/env bash
 gpu=$1 port=$2 adapter=${3:-}; extra=()

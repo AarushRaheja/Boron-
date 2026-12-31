@@ -973,6 +973,18 @@ def make_project(seed: int) -> Task:
     return Task(BackendPlan(name=w.a, entities=_varied(w, r, brief, gold, marks=True), operations=ops), brief, gold, ops[-1].fn, [])
 
 
+def make_app(seed: int, rules: int, n: int = 40) -> tuple[Task, dict[str, list[Example]]]:
+    """A whole brief with that many rules (and at most one shared calculation), with random situations for every rule."""
+    r = random.Random(f"app {seed}")
+    w = World(r)
+    ops, brief, gold = [], [f"A system for {w.A}.", *_entity_lines(w.entities)], {}
+    helper = _helper(w, ops, brief, gold) if rules > 1 and r.random() < 0.4 else None
+    while len(ops) < rules:
+        _operation(w, ops, brief, gold, helper)
+    entities = _varied(w, r, brief, gold)
+    return Task(BackendPlan(name=w.a, entities=entities, operations=ops), brief, gold, ops[-1].fn, []), {o.fn: _cases(w, r, o, entities, n) for o in ops}
+
+
 def _varied(w: World, r: random.Random, brief: list[str], gold: dict[str, str], marks: bool = False) -> list[Entity]:
     """No two projects have the same columns: most of those no rule mentions are dropped, and tables and columns change places.
     Otherwise a model learns where a limit usually is instead of reading the table. `marks` also makes some columns readonly, unique or required, which only a plan has to get right."""

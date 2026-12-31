@@ -6,12 +6,12 @@ cd "$(dirname "$0")/../.."
 export DEBIAN_FRONTEND=noninteractive
 (apt-get update -qq && apt-get install -y -qq postgresql >/dev/null) & apt=$!
 pip install -q uv
-uv venv -q /tmp/vllm --python 3.12 && uv pip install -q --python /tmp/vllm/bin/python vllm hf_transfer & vllm=$!
+[ -n "${NO_VLLM:-}" ] || { uv venv -q /tmp/vllm --python 3.12 && uv pip install -q --python /tmp/vllm/bin/python vllm hf_transfer; } & vllm=$!  # NO_VLLM=1 saves eight minutes
 uv venv -q /tmp/swarm --python 3.13 && uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg & self=$!
 wait $apt; wait $vllm; wait $self
-uv pip install -q --python /tmp/vllm/bin/python peft bitsandbytes typer httpx pydantic  # the same venv trains
+[ -n "${NO_VLLM:-}" ] || uv pip install -q --python /tmp/vllm/bin/python peft bitsandbytes typer httpx pydantic  # the same venv trains
 service postgresql stop >/dev/null 2>&1 || true
-/tmp/vllm/bin/python -c "import vllm; print('vllm', vllm.__version__)"
+[ -n "${NO_VLLM:-}" ] || /tmp/vllm/bin/python -c "import vllm; print('vllm', vllm.__version__)"
 cat > /tmp/serve <<'S'
 #!/usr/bin/env bash
 gpu=$1 port=$2 model=$3; shift 3

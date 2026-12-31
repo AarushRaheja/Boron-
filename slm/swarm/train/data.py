@@ -48,8 +48,8 @@ from slm.swarm.worker import (
 )
 
 
-async def settle(box: Sandbox, task: Task) -> list[Example] | None:
-    """Run the solution on every situation and write down what it did: at most two cases per kind of answer.
+async def settle(box: Sandbox, task: Task, most: tuple[int, int] = (3, 1)) -> list[Example] | None:
+    """Run the solution on every situation and write down what it did: at most `most` cases for a success and for each kind of refusal.
     None when it crashes anywhere or never succeeds, because then the rule is no good for teaching."""
     op, seen, kept = task.plan.op(task.fn), {}, []
     try:
@@ -62,7 +62,7 @@ async def settle(box: Sandbox, task: Task) -> list[Example] | None:
                     continue
                 if status == 500:
                     return None
-                if seen.get(status, 0) >= (3 if status < 300 else 1):
+                if seen.get(status, 0) >= most[status >= 300]:
                     continue
                 seen[status] = seen.get(status, 0) + 1
                 after = {}

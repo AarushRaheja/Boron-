@@ -31,6 +31,7 @@ class Reply:
     seconds: float
     truncated: bool = False
     tok_cached: int = 0
+    thought: str = ""  # what it reasoned first, where the server gives that apart from the answer
 
 
 @dataclass
@@ -149,7 +150,8 @@ class Model:
                     return Reply(choice["message"].get("content") or "", use.get("prompt_tokens", 0),
                                  use.get("completion_tokens", 0), time.perf_counter() - t0,
                                  choice.get("finish_reason") == "length",
-                                 (use.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                                 (use.get("prompt_tokens_details") or {}).get("cached_tokens") or 0,
+                                 choice["message"].get("reasoning_content") or choice["message"].get("reasoning") or "")
                 last = f"HTTP {r.status_code}: {r.text[:300]}"
                 if r.status_code not in (408, 409, 429) and r.status_code < 500:
                     break
