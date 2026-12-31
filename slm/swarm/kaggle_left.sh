@@ -38,7 +38,7 @@ say "two servers with the 9B"
 timeout 80m bash slm/swarm/kaggle_wild.sh "$out" 8001 > "$out/wild.log" 2>&1 & a=$!
 SETS=new timeout 80m bash slm/swarm/kaggle_cheap.sh "$out" 8002 $small > "$out/cheap-new.log" 2>&1 & b=$!
 wait $a; say "unseen apps: $?"; wait $b; say "cheap fixes, 8 newer apps: $?"
-left=$((11 * 3600 - SECONDS))  # Kaggle ends a run after 12 hours and may then keep nothing
+left=$((10 * 3600 - SECONDS))  # Kaggle ends a run after 12 hours, or when the week's GPU hours are used up, and may then keep nothing
 SETS=fresh timeout $left bash slm/swarm/kaggle_cheap.sh "$out/one" 8001 $small 0 > "$out/cheap-one.log" 2>&1 & a=$!
 SETS=fresh timeout $left bash slm/swarm/kaggle_cheap.sh "$out/two" 8002 $small 1000 2000 > "$out/cheap-two.log" 2>&1 & b=$!
 wait $a; say "cheap fixes, 20 studied apps, seed 0: $?"; wait $b; say "and the other two seeds: $?"
