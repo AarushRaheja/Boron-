@@ -47,7 +47,20 @@ integrator ──► Deliverable (one tree + glue + seam checks) ──► end u
 - **Design + prior work:** [`reports/`](reports/), notes in [`research_notes/`](research_notes/)
 - **Agent task files:** [`tasks/`](tasks/) (start with `PROTOCOL.md`)
 
-## Results (measured 2026-11-07)
+## Backend swarm (2026-12-26)
+
+The project now focuses on backends. `slm/swarm` turns a short brief into a running FastAPI and Postgres app with small models only: a manager
+plans, workers write one function per rule, and code keeps only what passes when it is run.
+
+```
+uv run slm swarm build slm/swarm/examples/gym.txt --out out/gym --worker <model> --url <OpenAI-compatible server>
+```
+
+How it works: [`docs/SWARM.md`](docs/SWARM.md). On 20 new briefs, 11 of 60 builds worked completely, about the same
+as a single agent (10 of 60). What was measured, including what failed:
+[`2026-12-27`](docs/results/2026-12-27-swarm-without-tests.md), [`2026-12-26`](docs/results/2026-12-26-backend-swarm.md).
+
+## Results of the full-stack version (measured 2026-11-07)
 
 Same project briefs for every model; apps are started and used in a sandbox (real Postgres, real API calls,
 rendered pages), not judged by reading the code.

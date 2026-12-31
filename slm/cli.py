@@ -5,12 +5,14 @@ from slm.bench.__main__ import app as bench_app
 from slm.contracts import DOMAINS
 from slm.domains import ADAPTER
 from slm.manager.__main__ import app as manager_app
+from slm.swarm.cli import app as swarm_app
 from slm.train.__main__ import app as train_app
 
 app = typer.Typer(no_args_is_help=True, help="Manager SLM + four domain specialists.")
 app.add_typer(manager_app, name="manager", help="Manager SLM: prompt and plan scoring (WS4).")
 app.add_typer(baselines_app, name="baselines", help="Monolith baseline (WS4).")
 app.add_typer(bench_app, name="bench", help="Project data, gold plans and metrics (WS1).")
+app.add_typer(swarm_app, name="swarm", help="Backends built by a swarm of small models.")
 app.add_typer(train_app, name="train", help="Train adapters with a plain backprop loop on any GPU (no Modal).")
 
 

@@ -15,9 +15,11 @@ slm = "slm.cli:app"
 
 [dependency-groups]
 dev = [
+    {include-group = "swarm"},
     "pytest>=8",
     "modal>=1.5",      # deploy/run Modal apps; GPU deps live only inside Modal images
 ]
+swarm = ["fastapi>=0.110", "uvicorn>=0.29", "asyncpg>=0.29"]  # `slm swarm`: what a generated backend runs on
 teacher = ["anthropic>=0.70"]  # optional: hosted teacher plans + Haiku baseline
 tui = ["textual[syntax]>=8,<9"]  # optional: `slm code`, the terminal workbench
 
