@@ -29,7 +29,11 @@ export OLLAMA_HOST=127.0.0.1:11500
 OLLAMA_NUM_PARALLEL=4 OLLAMA_CONTEXT_LENGTH=10240 OLLAMA_KEEP_ALIVE=-1 OLLAMA_MAX_LOADED_MODELS=2 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MODELS=/tmp/ollama \
   setsid ollama serve > /tmp/ollama.log 2>&1 < /dev/null &
 for _ in $(seq 60); do curl -sf $at/api/version > /dev/null && break; sleep 1; done
-for m in gpt-oss:20b qwen3.5:9b qwen3.8:27b-q4_K_M mistral-small:24b-instruct-2501-q4_K_M; do
+# The Small team's second coder. On the 20 studied apps Gemma was right 16 times out of 180 where gpt-oss was wrong, the 9B 2 times.
+small=${SMALL_SECOND:-gemma12}
+case $small in gemma12) small_tag=gemma4:12b ;; qwen9) small_tag=qwen3.5:9b ;; *) say "SMALL_SECOND is gemma12 or qwen9"; exit 1 ;; esac
+say "second coder of the Small team: $small_tag"
+for m in gpt-oss:20b $small_tag qwen3.8:27b-q4_K_M mistral-small:24b-instruct-2501-q4_K_M; do
   say "fetching $m"; timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
 done
 if [ -n "${ADAPTERS:-}" ]; then
@@ -53,14 +57,14 @@ models() {  # <second coder> <teacher> <system>
 import json, os, sys
 at = "http://127.0.0.1:11500"
 serve = {"gptoss": {"name": "gpt-oss:20b", "url": at, "sampling": {"reasoning_effort": "low"}}, "qwen9": {"name": "qwen3.5:9b", "url": at, "sampling": {"reasoning_effort": "none"}},
-         "qwen27": {"name": "qwen3.8:27b-q4_K_M", "url": at, "sampling": {"reasoning_effort": "none"}}, "mistral": {"name": "mistral-small:24b-instruct-2501-q4_K_M", "url": at}}
+         "qwen27": {"name": "qwen3.8:27b-q4_K_M", "url": at, "sampling": {"reasoning_effort": "none"}}, "gemma12": {"name": "gemma4:12b", "url": at, "sampling": {"reasoning_effort": "none"}}, "mistral": {"name": "mistral-small:24b-instruct-2501-q4_K_M", "url": at}}
 roles = {"lead": "gptoss", "person": "qwen27", "second": sys.argv[1], "teacher": sys.argv[2]}
 if sys.argv[2] == "qwen27":
     roles |= {"manager": "qwen27", "judge": "qwen27"}
 loras = dict(x.split("=") for x in os.environ.get("LORAS", "").split())
 if loras:
-    # A 27B or a 24B needs the room gpt-oss sits in, so then the models take turns. The 9B fits beside it.
-    turns = sys.argv[1] != "qwen9" or sys.argv[2] == "qwen27"
+    # A 27B or a 24B needs the room gpt-oss sits in, so then the models take turns. The 9B and the 12B fit beside it.
+    turns = sys.argv[1] not in ("qwen9", "gemma12") or sys.argv[2] == "qwen27"
     base = {"url": "http://127.0.0.1:8100", "start": "exec /tmp/gptoss-start"}
     def on(which): return {"reasoning_effort": "low", "lora": [{"id": int(n), "scale": float(r == which)} for r, n in loras.items()]}
     serve["gptoss"] = base | {"sampling": on("lead"), "group": "gptoss"}
@@ -73,13 +77,14 @@ if loras:
         if r != "lead":
             serve[f"gptoss-{r}"] = base | {"sampling": on(r), "group": "gptoss"}
             roles[r] = f"gptoss-{r}"
-    for n in ("qwen9", "qwen27", "mistral"):
-        if turns or n != "qwen9":
+    for n in ("qwen9", "gemma12", "qwen27", "mistral"):
+        if turns or n not in ("qwen9", "gemma12"):
             serve[n] |= {"start": "exec sleep infinity", "group": "ollama"}
 print(json.dumps({"serve": serve, "roles": roles}))
 P
 }
-models qwen9 gptoss lean; models qwen9 gptoss small; models qwen9 gptoss evolving; models mistral qwen27 team; models qwen27 qwen27 team27
+for sys in lean small evolving; do models "$small" gptoss $sys; done
+models mistral qwen27 team; models qwen27 qwen27 team27
 export SLM_ROOM=800
 for briefs in ${BRIEFS:-fresh said}; do
   for sys in $todo; do
