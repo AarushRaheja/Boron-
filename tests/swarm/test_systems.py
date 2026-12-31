@@ -57,3 +57,14 @@ def test_the_best_system_is_picked_from_what_the_runs_left(tmp_path):
     table = rank(read([tmp_path]))
     assert [x[0] for x in table] == ["T2:small", "none:lean", "T1:team27"]  # one that saw few apps never wins
     assert table[0][2]["fresh"]["rounds"] == 2
+
+
+def test_pick_follows_links(tmp_path):
+    """Kaggle can show an attached output as a link, and every earlier score has to count."""
+    from slm.swarm.bench.pick import read
+    at = tmp_path / "run" / "results-2" / "T2-lean"
+    at.mkdir(parents=True)
+    (at / "lean-fresh.jsonl").write_text('{"brief": "a", "strong": {}, "open_strong": {}, "tok_out": 1}\n')
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "boron-2").symlink_to(tmp_path / "run")
+    assert "T2:lean" in read([tmp_path / "input"])

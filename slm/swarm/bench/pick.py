@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -25,7 +26,7 @@ def read(folders: list[Path]) -> dict[str, dict[str, dict[str, dict]]]:
     """By training:system, set and round. The same file can be there twice, in an attached output and in its zip's folder."""
     out: dict = defaultdict(lambda: defaultdict(dict))
     for folder in folders:
-        for f in sorted(folder.rglob("*.jsonl")):
+        for f in sorted(Path(at, x) for at, _, names in os.walk(folder, followlinks=True) for x in names if x.endswith(".jsonl")):  # Kaggle may link its inputs
             where, what = re.fullmatch(r"(\w+)-(\w+?)(?:-r(\d+))?", f.parent.name), re.fullmatch(r"(\w+)-(\w+)", f.stem)
             if not where or not what or what[1] != where[2] or what[2] not in APPS:
                 continue
