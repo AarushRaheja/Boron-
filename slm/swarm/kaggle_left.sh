@@ -3,8 +3,9 @@
 #   1. a bigger model on the 20 studied apps (kaggle_bigger.sh), then its hints for the 9B on the rules it always gets wrong (kaggle_hints.sh)
 #   2. the planner that uses the rules' own names, once, on 6 unseen apps (kaggle_wild.sh)
 #   3. familiar database filters and clean restarts, on the 8 newer and the 20 studied apps (kaggle_cheap.sh)
+# Parts 2 and 3 only run with "all" as the third argument.
 # Each step has a time limit, so the notebook ends and what is done is saved. Files that are in the folder already are gone on with.
-#   bash slm/swarm/kaggle_left.sh <results folder> <fresh.jsonl, the saved runs of 27 December>
+#   bash slm/swarm/kaggle_left.sh <results folder> <fresh.jsonl, the saved runs of 27 December> [all]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 out=$1 old=$2 small=Intel/Qwen3.5-9B-int4-AutoRound
@@ -29,6 +30,7 @@ say "set up"
 
 timeout 4h bash slm/swarm/kaggle_bigger.sh "$out" RedHatAI/Qwen3.8-27B-INT4 Qwen/Qwen3.5-27B-GPTQ-Int4 stelterlab/Mistral-Small-24B-Instruct-2501-AWQ > "$out/bigger.log" 2>&1; say "bigger model: $?"
 timeout 90m bash slm/swarm/kaggle_hints.sh "$out" "$old" > "$out/hints.log" 2>&1; say "hints: $?"
+[ "${3:-}" = all ] || exit 0
 pkill -f 'port 800'; sleep 30
 
 setsid /tmp/serve 0 8001 $small > "$out/gpu0.log" 2>&1 & a=$!
