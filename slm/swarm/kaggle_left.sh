@@ -17,7 +17,8 @@ finish() {
   export PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
   for f in bigger strong-fresh wild wild-before cheap-new cheap-fresh; do [ -s "$out/$f.jsonl" ] && { echo "== $f"; python -m slm.swarm report "$out/$f.jsonl" --mean; }; done | tee "$out/summary.txt"
   for f in bigger strong-fresh wild wild-before cheap-new cheap-fresh; do [ -s "$out/$f.jsonl" ] && python -m slm.swarm.bench.table "$out/$f.jsonl"; done > "$out/endpoints.txt"
-  tail -n 45 "$out/hints.log"
+  python -m slm.swarm.bench.bits $(ls "$out"/bigger.jsonl "$(dirname "$old")"/{strong-fresh,mistral}.jsonl 2>/dev/null) 2>/dev/null
+  [ -f "$out/hints.log" ] && tail -n 45 "$out/hints.log"
   say "end"
 }
 
@@ -28,7 +29,7 @@ bash slm/swarm/kaggle.sh > "$out/setup.log" 2>&1 || { say "STOPPED: the setup fa
 trap finish EXIT
 say "set up"
 
-timeout 4h bash slm/swarm/kaggle_bigger.sh "$out" RedHatAI/Qwen3.8-27B-INT4 Qwen/Qwen3.5-27B-GPTQ-Int4 stelterlab/Mistral-Small-24B-Instruct-2501-AWQ > "$out/bigger.log" 2>&1; say "bigger model: $?"
+timeout 4h bash slm/swarm/kaggle_bigger.sh "$out" RedHatAI/Qwen3.8-27B-INT4 Qwen/Qwen3.5-27B-GPTQ-Int4 > "$out/bigger.log" 2>&1; say "bigger model: $?"
 [ -s "$old" ] && timeout 90m bash slm/swarm/kaggle_hints.sh "$out" "$old" > "$out/hints.log" 2>&1; say "hints: $?"
 [ "${3:-}" = all ] || exit 0
 pkill -f 'port 800'; sleep 30
