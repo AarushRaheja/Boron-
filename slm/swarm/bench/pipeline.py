@@ -122,8 +122,8 @@ class Crew:
 
     async def get(self, role: str) -> Model:
         name = self.name(role)
-        start = self.serve[name].get("start")
-        if start and self.now != name:
+        start, group = self.serve[name].get("start"), self.serve[name].get("group", name)
+        if start and self.now != group:
             self.stop()
             t0 = time.time()
             self.proc = subprocess.Popen(start, shell=True, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: ASYNC220
@@ -137,7 +137,7 @@ class Crew:
                     if self.proc.poll() is not None:
                         raise RuntimeError(f"{name} stopped while it was starting")
                     await asyncio.sleep(1)
-            self.now, self.swaps, self.swap_s = name, self.swaps + 1, self.swap_s + time.time() - t0
+            self.now, self.swaps, self.swap_s = group, self.swaps + 1, self.swap_s + time.time() - t0
         return self.models[name]
 
     def stop(self) -> None:
@@ -202,7 +202,7 @@ class Run:
             s.ledger.calls = [c for c in s.ledger.calls if c.role != "person"]
 
     async def plan(self) -> None:
-        planners = ["lead", "teacher"] if self.o["plan"] == "swarm" and self.crew.name("teacher") != self.crew.name("lead") else ["lead"]
+        planners = ["planner", "teacher"] if self.o["plan"] == "swarm" and self.crew.name("teacher") != self.crew.name("planner") else ["planner"]
         drafts: dict[str, list[BackendPlan]] = {}
         for role in planners:
             model = await self.crew.get(role)
@@ -438,10 +438,7 @@ class Run:
                     await asyncio.gather(*[one(fn) for fn in open_(s)])
 
                 await self.each(direct)
-            fixer = await self.crew.get("lead")
-
-            async def repair(s: State, turn: int = turn, fixer: Model = fixer, notes: dict = notes) -> None:
-                todo = open_(s)
+            async def repair(s: State, part: str, fixer: Model, todo: list[str], turn: int = turn, notes: dict = notes) -> None:
 
                 async def one(fn: str, child: int) -> tuple[str, str | None]:
                     op, key = s.plan.op(fn), (s.brief.id, fn)
@@ -459,7 +456,7 @@ class Run:
                         old = f"Your last version:\n```python\n{s.code.get(fn, '# missing')}\n```\n\n" if turn == 0 else ""
                         say = f"{base}\n\n{old}What {'it' if turn == 0 else 'an earlier try'} gets wrong:\n{shown}\n\nRead the rule again, find what was missed, and write the whole corrected function. " \
                             "It must hold for every situation, not only these."
-                    text = await self.ask(s, fixer, "fix", fn, self.told(), say, seed=500 + 10 * turn + child, temp=0.7 if turn or child else 0.0, tokens=3000)
+                    text = await self.ask(s, fixer, "fix", fn, self.told(part), say, seed=500 + 10 * turn + child, temp=0.7 if turn or child else 0.0, tokens=3000)
                     return fn, extract_all(s.small([op]), text).get(fn)
 
                 for fn, src in await asyncio.gather(*[one(fn, c) for fn in todo for c in range(2 if self.o["fix"] == "evolve" else 1)]):
@@ -472,7 +469,12 @@ class Run:
                     if score > now[key][0]:
                         s.code[fn], now[key], s.how[fn] = src, (score, facts), f"{self.o['fix']} {turn + 1}"
 
-            await self.each(repair)
+            wrong = {s.brief.id: open_(s) for s in self.states if not s.failed}
+            for part in list(SPECIALISTS) if self.o["split"] == "specialists" else [""]:
+                mine = {s.brief.id: [fn for fn in wrong[s.brief.id] if not part or label(s.plan.op(fn), rule_text(s.plan.op(fn), s.lines)) == part] for s in self.states if not s.failed}
+                if any(mine.values()):
+                    fixer = await self.crew.get(part or "lead")
+                    await self.each(lambda s, part=part, fixer=fixer, mine=mine: repair(s, part, fixer, mine[s.brief.id]))
 
     # --- 8: ship
 

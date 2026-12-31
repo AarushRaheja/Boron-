@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Complete systems, from the brief to the finished app, with gpt-oss-20B as it comes. One committed run on two T4s, everything ends up in one zip.
 #   bash slm/swarm/kaggle_systems.sh <results folder> [system ...]
+# With ADAPTERS="lead=/path tester=/path action=/path list=/path amount=/path" (any of them) gpt-oss runs in llama.cpp with those trained add-ons, and
+# kaggle_oss_setup.sh must have run. One server holds all of them and every request names its own.
 # Ollama keeps one or two models in memory and swaps them by itself. Systems run one after the other, so a time limit costs the last ones only.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -15,8 +17,8 @@ if [ -z "${SKIP_SETUP:-}" ]; then
   say "setting up, about five minutes"
   { export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq && apt-get install -y -qq postgresql zstd pciutils > /dev/null; service postgresql stop || true
-    pip install -q uv && uv venv -q /tmp/swarm --python 3.13 && uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg
-    curl -fsSL https://ollama.com/install.sh | sh; } > "$out/setup.log" 2>&1
+    pip install -q uv && { [ -x /tmp/swarm/bin/python ] || uv venv -q /tmp/swarm --python 3.13; } && uv pip install -q --python /tmp/swarm/bin/python -e . fastapi uvicorn asyncpg
+    command -v ollama || curl -fsSL https://ollama.com/install.sh | sh; } > "$out/setup.log" 2>&1
   command -v ollama > /dev/null || { say "STOPPED: Ollama did not install"; tail -n 20 "$out/setup.log"; exit 1; }
   export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
 fi
@@ -30,16 +32,50 @@ for _ in $(seq 60); do curl -sf $at/api/version > /dev/null && break; sleep 1; d
 for m in gpt-oss:20b qwen3.5:9b qwen3.8:27b-q4_K_M mistral-small:24b-instruct-2501-q4_K_M; do
   say "fetching $m"; timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
 done
+if [ -n "${ADAPTERS:-}" ]; then
+  files= ids= n=0
+  for a in $ADAPTERS; do
+    dir=${a#*=}
+    [ -f "$dir/adapter.gguf" ] || /tmp/unsloth/bin/python ${LLAMA_CONVERT:-/tmp/llama/convert_lora_to_gguf.py} --base-model-id unsloth/gpt-oss-20b --outfile "$dir/adapter.gguf" "$dir" > "$out/convert-${a%%=*}.log" 2>&1 ||
+      { say "STOPPED: the add-on for ${a%%=*} did not convert"; tail -n 15 "$out/convert-${a%%=*}.log"; exit 1; }
+    files="$files${files:+,}$dir/adapter.gguf"; ids="$ids ${a%%=*}=$n"; n=$((n + 1))
+  done
+  cat > /tmp/gptoss-start <<S
+#!/usr/bin/env bash
+curl -s $at/api/ps | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | while read -r m; do OLLAMA_HOST=127.0.0.1:11500 ollama stop "\$m"; done
+CUDA_VISIBLE_DEVICES=0 exec ${LLAMA_SERVER:-/tmp/llama/build/bin/llama-server} -m /tmp/gptoss.gguf --port 8100 -ngl 99 -c 40960 -np 4 --jinja --lora $files --lora-init-without-apply >> /tmp/oss-8100.log 2>&1
+S
+  chmod +x /tmp/gptoss-start; export LORAS=$ids; say "trained add-ons:$ids"
+fi
 # who plays which part: the lead does everything that is not named here. `person` is the test's stand-in for whoever ordered the app, not a part of the system.
 models() {  # <second coder> <teacher> <system>
   python - "$1" "$2" > "$out/models-$3.json" <<'P'
-import json, sys
+import json, os, sys
 at = "http://127.0.0.1:11500"
 serve = {"gptoss": {"name": "gpt-oss:20b", "url": at, "sampling": {"reasoning_effort": "low"}}, "qwen9": {"name": "qwen3.5:9b", "url": at, "sampling": {"reasoning_effort": "none"}},
          "qwen27": {"name": "qwen3.8:27b-q4_K_M", "url": at, "sampling": {"reasoning_effort": "none"}}, "mistral": {"name": "mistral-small:24b-instruct-2501-q4_K_M", "url": at}}
 roles = {"lead": "gptoss", "person": "qwen27", "second": sys.argv[1], "teacher": sys.argv[2]}
 if sys.argv[2] == "qwen27":
     roles |= {"manager": "qwen27", "judge": "qwen27"}
+loras = dict(x.split("=") for x in os.environ.get("LORAS", "").split())
+if loras:
+    # A 27B or a 24B needs the room gpt-oss sits in, so then the models take turns. The 9B fits beside it.
+    turns = sys.argv[1] != "qwen9" or sys.argv[2] == "qwen27"
+    base = {"url": "http://127.0.0.1:8100", "start": "exec /tmp/gptoss-start"}
+    def on(which): return {"reasoning_effort": "low", "lora": [{"id": int(n), "scale": float(r == which)} for r, n in loras.items()]}
+    serve["gptoss"] = base | {"sampling": on("lead"), "group": "gptoss"}
+    # planning, asking and judging were never trained, so they get gpt-oss as it comes
+    serve["gptoss-plain"] = base | {"sampling": on(""), "group": "gptoss"}
+    for r in ("interviewer", "planner", "planner_order", "planner_rows", "planner_values", "solver", "judge", "manager", "teacher"):
+        if roles.get(r, "gptoss") == "gptoss":
+            roles[r] = "gptoss-plain"
+    for r in loras:
+        if r != "lead":
+            serve[f"gptoss-{r}"] = base | {"sampling": on(r), "group": "gptoss"}
+            roles[r] = f"gptoss-{r}"
+    for n in ("qwen9", "qwen27", "mistral"):
+        if turns or n != "qwen9":
+            serve[n] |= {"start": "exec sleep infinity", "group": "ollama"}
 print(json.dumps({"serve": serve, "roles": roles}))
 P
 }
