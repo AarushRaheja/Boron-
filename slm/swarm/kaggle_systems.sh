@@ -36,6 +36,13 @@ say "second coder of the Small team: $small_tag"
 for m in gpt-oss:20b $small_tag qwen3.8:27b-q4_K_M mistral-small:24b-instruct-2501-q4_K_M; do
   say "fetching $m"; timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
 done
+if [ "$small" = gemma12 ] && [[ " $todo " == *" small "* ]]; then
+  if timeout 10m curl -sf $at/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"gemma4:12b","reasoning_effort":"none","max_tokens":20,"messages":[{"role":"user","content":"Say yes."}]}' | grep -q '"content":"[^"]'; then
+    say "Gemma answers"; ollama stop gemma4:12b
+  else
+    say "Gemma does not answer, the Small team goes on with the 9B. Compare it with untrained-a then, not with untrained-b"; small=qwen9; timeout 40m ollama pull qwen3.5:9b > /tmp/pull.log 2>&1 < /dev/null
+  fi
+fi
 if [ -n "${ADAPTERS:-}" ]; then
   files= ids= n=0
   for a in $ADAPTERS; do
