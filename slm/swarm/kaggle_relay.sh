@@ -44,6 +44,9 @@ job() {  # <training>:<system> [round]
   case $sys in alone) min=20 ;; lean) min=45 ;; evolving) min=60 ;; small) min=90 ;; team) min=110 ;; *) min=130 ;; esac
   [ -n "${EXAM:-}" ] && min=$((min * 3 / 2))
   left=$(((end - SECONDS) / 60)); [ $left -ge $((min * slower / 100 + 12)) ] || { say "$name left out: $left minutes left, it needs about $((min * slower / 100))"; return; }
+  if [ "$(df -BG --output=avail /tmp | tail -n 1 | tr -dc 0-9)" -lt 36 ]; then  # room for the 27B and a second coder
+    say "clearing the disk"; for m in $(OLLAMA_HOST=127.0.0.1:11500 ollama ls 2>/dev/null | awk 'NR > 1 {print $1}'); do OLLAMA_HOST=127.0.0.1:11500 ollama rm "$m" > /dev/null 2>&1; done
+  fi
   say "$name starts"; began=$SECONDS
   LLAMA=1 ADAPTERS=$list NAME=$name ZIP=part SKIP_SETUP=${ready:-} SEED=$(((round - 1) * 1000)) LIMIT_MIN=$((left - 5)) BRIEFS=${EXAM:-fresh said} \
     bash slm/swarm/kaggle_systems.sh "$out" "$sys" 2>&1 | grep -v 'DONE\.' | cut -c1-1500
@@ -74,10 +77,10 @@ if [ "$n" = 4 ]; then  # first, because the setups of the training and of the sy
   train="coder tester"; [ "${TRAINED:-T2}" = T3 ] && train="action list amount"
   say "second round of practice and training: $train"
   ROUND=2 TRAIN=$train timeout "${ROUND2_MIN:-420}m" bash slm/swarm/kaggle_one.sh "$root" 2>&1 | cut -c1-600
-  pkill -f llama-server; pkill -f vllm; sleep 10; have adapters2 "${train%% *}" || say "the second round left no add-on, so this run repeats the best systems instead"
+  pkill -f llama-server; pkill -f vllm; sleep 10; rm -rf /tmp/vllm ~/.cache/huggingface/hub/models--unsloth--* ~/.cache/uv; have adapters2 "${train%% *}" || say "the second round left no add-on, so this run repeats the best systems instead"
 fi
 carry
-say "setting up, about ten minutes"
+df -h /tmp | tail -n 1; say "setting up, about ten minutes"
 { export UV_VENV_CLEAR=1; NO_VLLM=1 bash slm/swarm/kaggle.sh && bash slm/swarm/kaggle_oss_setup.sh; } > "$out/setup.log" 2>&1 || { say "STOPPED: the setup failed"; tail -n 25 "$out/setup.log"; exit 1; }
 unset UV_VENV_CLEAR; export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
 
