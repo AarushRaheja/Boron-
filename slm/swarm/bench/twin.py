@@ -20,7 +20,7 @@ from pathlib import Path
 from slm.swarm.bench.core import Brief, grade
 from slm.swarm.bench.fresh_more import FRESH
 from slm.swarm.board import rule_text
-from slm.swarm.checks import Dropped, Probe, Report, _to_db, describe_case, run_probe, same
+from slm.swarm.checks import Dropped, Probe, Report, _to_db, describe_case, _show, run_probe, same
 from slm.swarm.probes import make_probes
 from slm.swarm.sandbox import App, AppBroken, Sandbox
 from slm.swarm.scaffold import project_files, q
@@ -53,8 +53,13 @@ def matches(want: object, got: object) -> bool:
     return same(want, got)
 
 
-async def run_case(app: App, plan: BackendPlan, op: Operation, case: dict, headers: dict, owner: int) -> bool | None:
-    """Does the code give the worked answer? None when the case can't be set up."""
+async def run_case(app: App, plan: BackendPlan, op: Operation, case: dict, headers: dict, owner: int, facts: list[str] | None = None) -> bool | None:
+    """Does the code give the worked answer? None when the case can't be set up. What went wrong is added to `facts`."""
+    def wrong(why: str) -> bool:
+        if facts is not None:
+            facts.append(f"{case_text(plan, op, case)}\n  {why}")
+        return False
+
     c, tables = app.admin, {e.table: e for e in plan.entities}
     await c.execute(f"TRUNCATE {', '.join(q(t) for t in tables)} RESTART IDENTITY CASCADE")
     try:
@@ -79,28 +84,35 @@ async def run_case(app: App, plan: BackendPlan, op: Operation, case: dict, heade
     else:
         r = await app.http.post(op.path().replace("{id}", str(n)), headers=headers, json=body)
     if case["status"] >= 300 or r.status_code >= 300:
-        return r.status_code == case["status"]
+        return r.status_code == case["status"] or wrong(f"should answer with status {case['status']}, your code answered {r.status_code} {r.text[:300]}")
     got = r.json()
     if op.kind == "helper":
         got = got["value"]
     if case.get("answer") is not None and not matches(case["answer"], got):
-        return False
+        return wrong(f"should return {json.dumps(case['answer'])}\n  your code returned {json.dumps(got, default=str)[:600]}")
     for table, rows in (case.get("after") or {}).items():
         for row in rows:
             have = await c.fetchrow(f"SELECT * FROM {q(table)} WHERE id = $1", row["id"])
             if have is None or not all(same(v, have.get(k)) for k, v in row.items()):
-                return False
+                return wrong(f"afterwards {table} should hold {json.dumps(row)}, it holds {_show({k: have.get(k) for k in row}) if have else 'no such row'}")
     return True
 
 
-async def judge_cases(box: Sandbox, plan: BackendPlan, files: dict[str, str], cases: dict[str, list[dict]]) -> dict[str, list[bool | None]]:
+def case_text(plan: BackendPlan, op: Operation, case: dict) -> str:
+    rows = "\n".join(f"  {t}: {json.dumps(r)}" for t, some in case["tables"].items() for r in some)
+    on = f" on the {op.entity} with id {case['id']}" if case.get("id") is not None else ""
+    return f"With these rows:\n{rows or '  (no rows)'}\n  and the call {op.fn}{on} with {json.dumps(case.get('input') or {})}"
+
+
+async def judge_cases(box: Sandbox, plan: BackendPlan, files: dict[str, str], cases: dict[str, list[dict]],
+                      facts: dict[str, list[str]] | None = None) -> dict[str, list[bool | None]]:
     out: dict[str, list[bool | None]] = {fn: [] for fn in cases}
     try:
         async with box.app(files) as app:
             headers, owner = await app.sign_up()
             for fn, some in cases.items():
                 for case in some:
-                    out[fn].append(await run_case(app, plan, plan.op(fn), case, headers, owner))
+                    out[fn].append(await run_case(app, plan, plan.op(fn), case, headers, owner, facts.setdefault(fn, []) if facts is not None else None))
     except AppBroken:
         pass
     return out
