@@ -45,12 +45,13 @@ def groups(task: Task) -> set[str]:
 
 def app(seed: int) -> tuple[Task, dict[str, list[Example]]]:
     """One to three rules. In half of the apps they all belong to one specialist, so that its rows can keep the reasoning, which is about the whole app."""
-    first = make_app(seed, 1 + seed % 3)
-    if seed // 3 % 2 == 0 or len(groups(first[0])) == 1:
+    n = 1 + seed % 3
+    first, want = make_app(seed, n), (None, "amount", "list", "amount")[seed // 6 % 4]  # calculations are the rarest in made-up briefs, so they get more turns
+    if seed // 3 % 2 == 0 or (want is None and len(groups(first[0])) == 1):
         return first
-    for n in range(1, 40):
-        other = make_app(seed + n * 10_000_000, 1 + seed % 3)
-        if len(groups(other[0])) == 1:
+    for k in range(200):
+        other = make_app(seed + k * 10_000_000, min(n, 2) if want == "amount" else n)
+        if groups(other[0]) == {want or label(other[0].plan.operations[0], rule_text(other[0].plan.operations[0], other[0].brief))}:
             return other
     return first
 
