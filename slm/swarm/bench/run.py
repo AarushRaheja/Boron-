@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import random
 import time
 from collections import Counter
@@ -62,6 +63,12 @@ def parse_arm(text: str) -> tuple[str, SwarmConfig, dict[str, str]]:
     return kind, SwarmConfig(**cfg), extra
 
 
+def planned_steps(brief: str) -> dict[str, list[str]]:
+    """The steps a stronger model wrote from the briefs alone, in the file named by SLM_STEPS. One line for each rule: app, fn, steps."""
+    rows = [json.loads(x) for x in Path(os.environ["SLM_STEPS"]).read_text().splitlines() if x.strip()]
+    return {r["fn"]: r["steps"] for r in rows if r["app"] == brief}
+
+
 async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: Model, bigger: Model | None) -> dict:
     kind, cfg, extra = parse_arm(arm)
     names = {"temp": "temperature", "top_p": "top_p", "top_k": "top_k", "presence": "presence_penalty"}
@@ -96,7 +103,7 @@ async def run_one(arm: str, brief: Brief, box: Sandbox, worker: Model, manager: 
             row["stages"] = {u.fn: u.stage for u in res.units.values()}
             row["code"], row["verdicts"], final = res.code, dict(swarm.referee.verdicts), swarm.examples
         elif kind == "mono":
-            code, chain = await mono(worker, box, cfg, plan, lines, examples, ledger)
+            code, chain = await mono(worker, box, cfg, plan, lines, examples, ledger, planned_steps(brief.id) if extra.get("steps") == "true" else None)
             critical = (critical or 0) + chain
             files, row["code"] = project_files(plan, code, cfg.db != "plain"), code
         elif kind == "raw":

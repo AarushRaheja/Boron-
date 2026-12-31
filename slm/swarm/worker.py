@@ -207,15 +207,19 @@ def extract(op: Operation, reply: str) -> str:
     return "\n\n".join(ast.unparse(n) for n in keep).strip()
 
 
-def whole_prompt(plan: BackendPlan, brief: list[str]) -> str:
-    """Every operation of the project in one call."""
+def steps_text(steps: list[str] | None) -> str:
+    return "Steps, worked out by the planner. Follow every one:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1)) + "\n" if steps else ""
+
+
+def whole_prompt(plan: BackendPlan, brief: list[str], steps: dict[str, list[str]] | None = None) -> str:
+    """Every operation of the project in one call. `steps` is what a stronger planner worked out for each of them."""
     parts = [shared_context("contract", plan).rstrip(), "Write every function below, one after the other, in one code block."]
     for op in plan.operations:
         args = [f"{p.describe()}." for p in op.params()]
         if op.on == "one":
             args.append(f"{op.entity} is the row, already found.")
             args += [f'Its {t} are await db.find("{t}", {c}={op.entity}["id"]).' for t, c in links(plan, op.entity)]
-        parts.append(f"Rule: {rule_text(op, brief)}\n{' '.join(args)}\n{op.signature()}:")
+        parts.append(f"Rule: {rule_text(op, brief)}\n{' '.join(args)}\n{steps_text((steps or {}).get(op.fn))}{op.signature()}:")
     return "\n\n".join(parts)
 
 
