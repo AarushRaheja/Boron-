@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 
 from slm.swarm.bench.pipeline import SPECIALISTS
-from slm.swarm.train.pool import HELD, app, groups, rows
+from slm.swarm.train.pool import HELD, app, compare, groups, rows
 from slm.swarm.worker import extract_all
 
 HERE = Path(__file__).parents[2]
@@ -54,6 +54,13 @@ def test_tester_rows_need_three_true_examples_and_a_catch():
     assert len(rows([], [], [{"seed": 0, "tests": {fn: [good]}}])["tester"]) == 1
     for worse in ({"right": [True, True, False]}, {"catches": 0}, {"found": 4}, {"right": []}):
         assert not rows([], [], [{"seed": 0, "tests": {fn: [good | worse]}}])["tester"]
+
+
+def test_compare_counts_only_apps_that_both_finished():
+    a, b = pool([0, 1, 2]), pool([1, 2, 3])
+    b[0]["tries"].reverse()  # the wrong try comes first now
+    got = compare(a, b)
+    assert got["apps"] == 2 and got["lost"] == 1 and got["won"] == 0 and got["rules right before"] == got["rules"] == got["after"] + 1
 
 
 class Letters:

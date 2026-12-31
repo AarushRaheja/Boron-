@@ -1,39 +1,59 @@
 #!/usr/bin/env bash
-# Trains a worker and a manager LoRA, side by side on two T4s, then scores them. Needs kaggle.sh first.
-# TEACH=loras-worker: a second round, with repair examples from the adapter already being served on :8000. Use another START.
-# Run it again after a failure: finished steps are kept.
-# MANAGER_GPU=0 trains the manager after the worker, which leaves the second GPU free for something else.
-#   nohup bash slm/swarm/kaggle_train.sh Qwen/Qwen2.5-Coder-1.5B-Instruct /kaggle/working/loras > /tmp/train.log 2>&1 &
+# One real training of gpt-oss-20B on two T4s, and its score on practice apps nobody trained on, next to the plain model.
+#   bash slm/swarm/kaggle_train.sh T1|T2|T3|T4 <results folder>
+#   T1 the coder    T2 the coder and the tester    T3 three specialists    T4 right against wrong answers
+# The rows come from slm/swarm/train/rows (kaggle_pool.sh collects them, `pool rows` writes them) or from the folder in ROWS.
+# Leaves <results folder>/adapters/<coder, tester, action, list, amount, prefer>, and ends with a code other than 0 when one of them is missing.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH
-unset PYTHONPATH
-base=$1 out=$2 name=$(basename "$2") train="/tmp/vllm/bin/python -m slm.swarm train $1"
-mkdir -p "$out"
-say() { echo "[$(date +%H:%M:%S)] $*"; }
+t=$1 out=$2 rows=/tmp/rows; mkdir -p "$out/adapters" $rows
+say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress-$t.txt"; }
+git log -1 --format='code %H' | tee -a "$out/progress-$t.txt"
+[ "$(nvidia-smi -L | wc -l)" -ge 2 ] || { say "STOPPED: this needs the accelerator 'GPU T4 x2'"; exit 1; }
+case $t in  # what each GPU trains, one after the other
+  T1) zero="coder" one="" ;; T2) zero="coder" one="tester" ;; T3) zero="action" one="list amount" ;; T4) zero="prefer" one="" ;; *) say "T1, T2, T3 or T4"; exit 1 ;;
+esac
+cp "${ROWS:-slm/swarm/train/rows}"/*.jsonl* $rows/ && gunzip -f $rows/*.gz 2>/dev/null
+for name in $zero $one; do [ -s "$rows/${name/prefer/pairs}.jsonl" ] || { say "STOPPED: no rows for $name"; exit 1; }; done
+NO_VLLM=1 bash slm/swarm/kaggle.sh > "$out/setup.log" 2>&1 || { say "STOPPED: the setup failed"; tail -n 20 "$out/setup.log"; exit 1; }
+export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
+bash slm/swarm/kaggle_oss_setup.sh > "$out/oss-setup.log" 2>&1 || { say "STOPPED: no llama.cpp or weights"; tail -n 25 "$out/oss-setup.log"; exit 1; }
+say "set up"
 
-have() { [ -e "$1/adapter_model.safetensors" ]; }
+train() {  # <gpu> <name ...>
+  local gpu=$1 name how; shift
+  for name; do
+    how="--in-order"; [ "$name" = prefer ] && how="--pairs --lr 5e-5"
+    CUDA_VISIBLE_DEVICES=$gpu /tmp/unsloth/bin/python slm/swarm/train/oss.py "$rows/${name/prefer/pairs}.jsonl" "$out/adapters/$name" --max-len "${MAX_LEN:-4096}" \
+      --epochs "${EPOCHS:-2}" --minutes "${TRAIN_MIN:-240}" $how > "$out/train-$name.log" 2>&1
+    say "$name: code $?"; grep -E "rows,|^TRAINED" "$out/train-$name.log" | cut -c1-700
+    [ -f "$out/adapters/$name/adapter_model.safetensors" ] || { tail -n 25 "$out/train-$name.log" | cut -c1-500; return 1; }
+  done
+}
+train 0 $zero & a=$!
+until grep -q "^loaded" "$out/train-${zero%% *}.log" 2>/dev/null || ! kill -0 $a 2>/dev/null; do sleep 5; done  # the download, once
+bad=0; [ -z "$one" ] || train 1 $one || bad=1
+wait $a || bad=1
+[ $bad = 0 ] || { say "STOPPED: a training failed"; exit 1; }
 
-if [ ! -e "$out/write.done" ]; then
-  curl -sf localhost:8000/health >/dev/null || /tmp/serve 0 8000 "$base" || exit 1
-  python -m slm.swarm train-data --rules "${RULES:-4000}" --start "${START:-0}" --check 800 \
-    --model "${TEACH:-$base}" ${TEACH:+--trained} --url http://localhost:8000 --out "$out/write.jsonl" || exit 1
-  touch "$out/write.done"; say "worker data ready"
+# Before and after, on held-back apps. The specialists have their own prompt, so the full systems score them.
+pool() { SLM_BODY='{"reasoning_effort":"low"}' SLM_ROOM=800 timeout "$1m" python -m slm.swarm.train.pool "${@:2}" --parallel 4; }
+if [ "$t" != T3 ]; then
+  /tmp/ossserve 0 8100 "$out/adapters/$zero" & a=$!
+  /tmp/ossserve 1 8101; plain=$?
+  wait $a || { say "STOPPED: the add-on was not served"; exit 1; }
+  if [ $plain = 0 ]; then
+    pool 20 solve "$out/held-$zero.jsonl" gpt-oss http://localhost:8100 --apps 60 --start 1000000 --tries 1 --more 0 > "$out/held.log" 2>&1 & a=$!
+    pool 20 solve "$out/held-plain.jsonl" gpt-oss http://localhost:8101 --apps 60 --start 1000000 --tries 1 --more 0 > "$out/held-plain.log" 2>&1; wait $a
+    say "held-back apps, both on the ones both finished"; python -m slm.swarm.train.pool compare "$out/held-plain.jsonl" "$out/held-$zero.jsonl" | tee -a "$out/progress-$t.txt"
+    if [ "$t" = T2 ]; then
+      pkill -f "port 8100"; sleep 8
+      /tmp/ossserve 0 8100 "$out/adapters/tester" || { say "STOPPED: the tester was not served"; exit 1; }
+      pool 10 test "$out/held-plain.jsonl" gpt-oss http://localhost:8100 "$out/held-tests-tester.jsonl" --tries 1 > "$out/tests.log" 2>&1 & a=$!
+      pool 10 test "$out/held-plain.jsonl" gpt-oss http://localhost:8101 "$out/held-tests-plain.jsonl" --tries 1 > "$out/tests-plain.log" 2>&1; wait $a
+      say "the tester, then the plain model:"; tail -qn 1 "$out/tests.log" "$out/tests-plain.log" | tee -a "$out/progress-$t.txt"
+    fi
+  fi
+  pkill -f llama-server; sleep 8
 fi
-pkill -f "vllm serve.*--port 8000"; sleep 15
-(have "$out/worker" || CUDA_VISIBLE_DEVICES=0 $train "$out/worker" --data "$out/write.jsonl" --minutes "${WORKER_MINUTES:-50}" > "$out/worker.log" 2>&1) & worker=$!
-(have "$out/manager" && exit
-  python -m slm.swarm train-data --manager --rules 3000 --start "${START:-0}" --check 1500 --out "$out/plan.jsonl" && say "manager data ready"
-  if [ "${MANAGER_GPU:-1}" = 0 ]; then while kill -0 $worker 2>/dev/null; do sleep 5; done; fi
-  CUDA_VISIBLE_DEVICES=${MANAGER_GPU:-1} $train "$out/manager" --data "$out/plan.jsonl" --minutes "${MANAGER_MINUTES:-40}" > "$out/manager.log" 2>&1) & manager=$!
-wait $worker; have "$out/worker" || { tail -n 3 "$out/worker.log"; say "worker training failed"; exit 1; }
-say "worker trained"
-wait $manager; have "$out/manager" || { tail -n 3 "$out/manager.log"; say "manager training failed"; exit 1; }
-say "manager trained"
-
-/tmp/serve 0 8000 "$base" --enable-lora --max-lora-rank 32 --lora-modules "$name-worker=$out/worker" "$name-manager=$out/manager" || exit 1
-bench() { python -m slm.swarm bench "$@" --worker $name-worker --manager $name-manager --url http://localhost:8000 --manager-url http://localhost:8000 \
-  --parallel 32 --projects 8 --out "$out/dev.jsonl"; }
-bench --arm "swarm width=1 level=board repairs=0" --arm "swarm width=4 level=board repairs=1" --arm "swarm width=8 level=board repairs=1" --knobs trained=true
-bench --grid end-to-end --knobs "trained=true manager=trained"
-say "done"
+say "$t is trained"
