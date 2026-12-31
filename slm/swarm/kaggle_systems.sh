@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 root=$1; shift; out=$root/boron-systems; mkdir -p "$out"; todo=${*:-lean small evolving team team27}
 at=http://127.0.0.1:11500 limit=$((SECONDS + ${LIMIT_MIN:-480} * 60))
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
-finish() { tail -n 400 /tmp/ollama.log > "$out/ollama.log" 2>/dev/null; (cd "$root" && python3 -m zipfile -c boron-systems.zip boron-systems) && say "DONE. The one file to send back: boron-systems.zip"; }
+finish() { tail -n 400 /tmp/ollama.log > "$out/ollama.log" 2>/dev/null; (cd "$root" && python3 -m zipfile -c "${ZIP:-boron-systems}.zip" boron-systems) && say "DONE. The one file to send back: ${ZIP:-boron-systems}.zip"; }
 trap finish EXIT
 git log -1 --format='code %H' | tee "$out/progress.txt"
 if [ -z "${SKIP_SETUP:-}" ]; then
