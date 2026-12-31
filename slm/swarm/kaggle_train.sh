@@ -22,10 +22,11 @@ say "set up"
 
 train() {  # <gpu> <name ...>
   local gpu=$1 name how; shift
+  local most=$((${TRAIN_MIN:-150} / $#))  # minutes for each add-on, so that three hours hold the whole training and the systems get the rest
   for name; do
-    how="--in-order"; [ "$name" = prefer ] && how="--pairs --lr 5e-5"
+    how="--in-order --epochs ${EPOCHS:-2}"; [ "$name" = prefer ] && how="--pairs --lr 5e-5 --rows 300"  # a pair costs as much as three rows
     CUDA_VISIBLE_DEVICES=$gpu /tmp/unsloth/bin/python slm/swarm/train/oss.py "$rows/${name/prefer/pairs}.jsonl" "$out/adapters/$name" --max-len "${MAX_LEN:-4096}" \
-      --epochs "${EPOCHS:-2}" --minutes "${TRAIN_MIN:-240}" $how > "$out/train-$name.log" 2>&1
+      --minutes $most $how > "$out/train-$name.log" 2>&1
     say "$name: code $?"; grep -E "rows,|^TRAINED" "$out/train-$name.log" | cut -c1-700
     [ -f "$out/adapters/$name/adapter_model.safetensors" ] || { tail -n 25 "$out/train-$name.log" | cut -c1-500; return 1; }
   done

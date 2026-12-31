@@ -91,6 +91,7 @@ def main() -> None:
     p.add_argument("--minutes", type=float, default=0)
     p.add_argument("--steps", type=int, default=0)
     p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--rows", type=int, default=0, help="at most this many, picked at random")
     p.add_argument("--max-len", type=int, default=2048)
     p.add_argument("--rank", type=int, default=8)
     p.add_argument("--lr", type=float, default=1e-4)
@@ -116,6 +117,9 @@ def main() -> None:
     rows, dropped = (pairs if a.pairs else examples)(tok, [json.loads(x) for x in a.data.read_text().splitlines()], a.max_len)
     if not a.in_order:
         random.Random(0).shuffle(rows)
+    if a.rows:
+        keep = sorted(random.Random(0).sample(range(len(rows)), min(a.rows, len(rows))))
+        rows = [rows[i] for i in keep]
     if a.longest:
         rows.sort(key=lambda r: -len(r["input_ids"]))
     sizes = [len(r["input_ids"]) for r in rows]
