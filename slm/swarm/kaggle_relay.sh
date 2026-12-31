@@ -70,6 +70,11 @@ carry() {  # what later runs need travels along, so that they need only the run 
     to=$(sed -E 's#.*/((adapters2?|pool-[0-9]+|results-[0-9])/)#\1#' <<< "$f"); [ -e "$root/carried/$to" ] || { mkdir -p "$root/carried/$(dirname "$to")"; cp "$f" "$root/carried/$to"; }
   done
 }
+missed() {  # the ten chosen systems come first everywhere. One that had no time in an earlier run gets its turn here
+  local s; for s in T1:team27 T3:team27 T2:team T4:team T2:small T1:small T3:small T2:evolving T2:lean T4:evolving; do
+    [ -n "$(find -L "$from" -path "*/${s%%:*}-${s#*:}/${s#*:}-said.jsonl" -size +0 2>/dev/null | head -n 1)" ] || job "$s"
+  done
+}
 trap finish EXIT
 if [ "$n" != 1 ] && ! have adapters coder && ! have adapters action && ! have adapters prefer; then
   say "STOPPED: no trained model found. Add Input > Notebook Output > the notebook boron-1, then save again"; exit 1
@@ -87,11 +92,11 @@ df -h /tmp | tail -n 1; say "setting up, about ten minutes"
 unset UV_VENV_CLEAR; export SLM_SANDBOX=off PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
 
 case $n in
-  2) for j in T2:alone none:alone T2:small none:small T1:team27 T1:small T2:lean T3:small; do job $j; done; choose; again ;;
-  3) for j in T2:team T3:team27 T2:evolving T4:evolving T4:team T4:alone none:lean none:team; do job $j; done; choose; again ;;
-  4) choose; for j in "R2:${LAPTOP#*:}" "R2:${BEST#*:}" R2:alone R2:lean R2:small; do job "$j"; done; choose; again ;;
+  2) for j in T2:small T1:team27 T2:lean T1:small T3:small T2:alone none:alone none:small; do job $j; done; choose; again ;;
+  3) for j in T2:evolving T2:team T3:team27 T4:evolving T4:team T4:alone none:lean none:team; do job $j; done; choose; again ;;
+  4) missed; choose; for j in "R2:${LAPTOP#*:}" "R2:${BEST#*:}" R2:alone R2:lean R2:small; do job "$j"; done; choose; again ;;
   6)
-    choose
+    missed; choose
     for s in evolving team team27; do [ -n "$(find -L "$from" -type d -path "*/results-4/R2-$s" 2>/dev/null | head -n 1)" ] && r=12 || r=1; job "R2:$s" $r; done
     choose; again ;;
   5)
