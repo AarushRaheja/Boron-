@@ -12,7 +12,8 @@ answers() {  # a model can load and still write nonsense in half precision, whic
 }
 for model in "$@"; do
   echo "$model"; date
-  if setsid /tmp/serve 0,1 8003 "$model" --tensor-parallel-size 2 --max-model-len 12288 --max-num-seqs 16 --limit-mm-per-prompt '{"image":0,"video":0}' && answers "$model"; then
+  images=(); [[ $model == *Qwen* ]] && images=(--limit-mm-per-prompt '{"image":0,"video":0}')
+  if setsid /tmp/serve 0,1 8003 "$model" --tensor-parallel-size 2 --max-model-len 12288 --max-num-seqs 16 "${images[@]}" && answers "$model"; then
     date
     mono="mono width=1 repairs=3 tests=none"
     printf '%s\n' "$mono" | BRIEFS=fresh bash slm/swarm/kaggle_arms.sh 8003 "$model" "$out/bigger.jsonl" 0 1000 2000; date
