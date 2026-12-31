@@ -2,14 +2,15 @@
 # Complete systems, from the brief to the finished app, with gpt-oss-20B as it comes. One committed run on two T4s, everything ends up in one zip.
 #   bash slm/swarm/kaggle_systems.sh <results folder> [system ...]
 # With ADAPTERS="lead=/path tester=/path action=/path list=/path amount=/path" (any of them) gpt-oss runs in llama.cpp with those trained add-ons, and
-# kaggle_oss_setup.sh must have run. One server holds all of them and every request names its own.
+# kaggle_oss_setup.sh must have run. One server holds all of them and every request names its own. LLAMA=1 does the same without any add-on, for a fair
+# "before". NAME is the folder for the results, SEED the round.
 # Ollama keeps one or two models in memory and swaps them by itself. Systems run one after the other, so a time limit costs the last ones only.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-root=$1; shift; out=$root/boron-systems; mkdir -p "$out"; todo=${*:-lean small evolving team team27}
+root=$1; shift; out=$root/${NAME:-boron-systems}; mkdir -p "$out"; todo=${*:-lean small evolving team team27}
 at=http://127.0.0.1:11500 limit=$((SECONDS + ${LIMIT_MIN:-480} * 60))
 say() { echo "$(date +%H:%M) $*" | tee -a "$out/progress.txt"; }
-finish() { tail -n 400 /tmp/ollama.log > "$out/ollama.log" 2>/dev/null; (cd "$root" && python3 -m zipfile -c "${ZIP:-boron-systems}.zip" boron-systems) && say "DONE. The one file to send back: ${ZIP:-boron-systems}.zip"; }
+finish() { tail -n 400 /tmp/ollama.log > "$out/ollama.log" 2>/dev/null; (cd "$root" && python3 -m zipfile -c "${ZIP:-boron-systems}.zip" "${NAME:-boron-systems}") && say "DONE. The one file to send back: ${ZIP:-boron-systems}.zip"; }
 trap finish EXIT
 git log -1 --format='code %H' | tee "$out/progress.txt"
 if [ -z "${SKIP_SETUP:-}" ]; then
@@ -33,7 +34,13 @@ for _ in $(seq 60); do curl -sf $at/api/version > /dev/null && break; sleep 1; d
 small=${SMALL_SECOND:-gemma12}
 case $small in gemma12) small_tag=gemma4:12b ;; qwen9) small_tag=qwen3.5:9b ;; *) say "SMALL_SECOND is gemma12 or qwen9"; exit 1 ;; esac
 say "second coder of the Small team: $small_tag"
-for m in gpt-oss:20b $small_tag qwen3.8:27b-q4_K_M mistral-small:24b-instruct-2501-q4_K_M; do
+# only what these systems use: the 27B also plays whoever ordered the app, and with trained add-ons gpt-oss comes from llama.cpp
+[ -n "${ADAPTERS:-}" ] && LLAMA=1
+want=; [ -n "${LLAMA:-}" ] || want=gpt-oss:20b
+[[ " $todo " == *" small "* ]] && want="$want $small_tag"
+[[ " $todo " =~ \ (small|team|team27)\  ]] && want="$want qwen3.8:27b-q4_K_M"
+[[ " $todo " == *" team "* ]] && want="$want mistral-small:24b-instruct-2501-q4_K_M"
+for m in $want; do
   say "fetching $m"; timeout 40m ollama pull "$m" > /tmp/pull.log 2>&1 < /dev/null || { say "$m could not be fetched"; [ "$m" = gpt-oss:20b ] && exit 1; }
 done
 if [ "$small" = gemma12 ] && [[ " $todo " == *" small "* ]]; then
@@ -43,9 +50,9 @@ if [ "$small" = gemma12 ] && [[ " $todo " == *" small "* ]]; then
     say "Gemma does not answer, the Small team goes on with the 9B. Compare it with untrained-a then, not with untrained-b"; small=qwen9; timeout 40m ollama pull qwen3.5:9b > /tmp/pull.log 2>&1 < /dev/null
   fi
 fi
-if [ -n "${ADAPTERS:-}" ]; then
+if [ -n "${LLAMA:-}" ]; then
   files= ids= n=0
-  for a in $ADAPTERS; do
+  for a in ${ADAPTERS:-}; do
     dir=${a#*=}
     [ -f "$dir/adapter.gguf" ] || /tmp/unsloth/bin/python ${LLAMA_CONVERT:-/tmp/llama/convert_lora_to_gguf.py} --base-model-id unsloth/gpt-oss-20b --outfile "$dir/adapter.gguf" "$dir" > "$out/convert-${a%%=*}.log" 2>&1 ||
       { say "STOPPED: the add-on for ${a%%=*} did not convert"; tail -n 15 "$out/convert-${a%%=*}.log"; exit 1; }
@@ -54,9 +61,20 @@ if [ -n "${ADAPTERS:-}" ]; then
   cat > /tmp/gptoss-start <<S
 #!/usr/bin/env bash
 curl -s $at/api/ps | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | while read -r m; do OLLAMA_HOST=127.0.0.1:11500 ollama stop "\$m"; done
-CUDA_VISIBLE_DEVICES=0 exec ${LLAMA_SERVER:-/tmp/llama/build/bin/llama-server} -m /tmp/gptoss.gguf --port 8100 -ngl 99 -c 40960 -np 4 --jinja --lora $files --lora-init-without-apply >> /tmp/oss-8100.log 2>&1
+CUDA_VISIBLE_DEVICES=0 exec ${LLAMA_SERVER:-/tmp/llama/build/bin/llama-server} -m /tmp/gptoss.gguf --port 8100 -ngl 99 -c 32768 -np 4 --kv-unified --jinja ${files:+--lora $files --lora-init-without-apply} >> /tmp/oss-8100.log 2>&1
 S
-  chmod +x /tmp/gptoss-start; export LORAS=$ids; say "trained add-ons:$ids"
+  chmod +x /tmp/gptoss-start
+  hello='{"max_tokens":300,"messages":[{"role":"user","content":"Say yes."}]}'
+  [ -z "$files" ] || hello='{"max_tokens":300,"messages":[{"role":"user","content":"Say yes."}],"lora":[{"id":0,"scale":1.0}]}'
+  answers() {  # does it start, and does it answer with an add-on on?
+    local ok=1; setsid /tmp/gptoss-start & local pid=$!
+    for _ in $(seq 200); do curl -sf 127.0.0.1:8100/health > /dev/null && { ok=0; break; }; kill -0 $pid 2>/dev/null || break; sleep 3; done
+    [ $ok = 0 ] && { timeout 5m curl -sf 127.0.0.1:8100/v1/chat/completions -H 'Content-Type: application/json' -d "$hello" | grep -q '"content"' || ok=1; }
+    pkill -f "port 8100"; sleep 5; return $ok
+  }
+  answers || { say "gpt-oss did not answer, trying again with simpler settings"; tail -n 8 /tmp/oss-8100.log; sed -i 's/ --lora-init-without-apply//; s/ --kv-unified//; s/-c 32768/-c 24576/' /tmp/gptoss-start; answers; } ||
+    { say "STOPPED: gpt-oss does not run with these add-ons"; tail -n 25 /tmp/oss-8100.log; exit 1; }
+  export LORAS=$ids LLAMA; say "trained add-ons:$ids"
 fi
 # who plays which part: the lead does everything that is not named here. `person` is the test's stand-in for whoever ordered the app, not a part of the system.
 models() {  # <second coder> <teacher> <system>
@@ -69,11 +87,11 @@ roles = {"lead": "gptoss", "person": "qwen27", "second": sys.argv[1], "teacher":
 if sys.argv[2] == "qwen27":
     roles |= {"manager": "qwen27", "judge": "qwen27"}
 loras = dict(x.split("=") for x in os.environ.get("LORAS", "").split())
-if loras:
+if os.environ.get("LLAMA"):
     # A 27B or a 24B needs the room gpt-oss sits in, so then the models take turns. The 9B and the 12B fit beside it.
     turns = sys.argv[1] not in ("qwen9", "gemma12") or sys.argv[2] == "qwen27"
     base = {"url": "http://127.0.0.1:8100", "start": "exec /tmp/gptoss-start"}
-    def on(which): return {"reasoning_effort": "low", "lora": [{"id": int(n), "scale": float(r == which)} for r, n in loras.items()]}
+    def on(which): return {"reasoning_effort": "low"} | ({"lora": [{"id": int(n), "scale": float(r == which)} for r, n in loras.items()]} if loras else {})
     serve["gptoss"] = base | {"sampling": on("lead"), "group": "gptoss"}
     # planning, asking and judging were never trained, so they get gpt-oss as it comes
     serve["gptoss-plain"] = base | {"sampling": on(""), "group": "gptoss"}
@@ -90,14 +108,14 @@ if loras:
 print(json.dumps({"serve": serve, "roles": roles}))
 P
 }
-for sys in lean small evolving; do models "$small" gptoss $sys; done
+for sys in alone lean small evolving; do models "$small" gptoss $sys; done
 models mistral qwen27 team; models qwen27 qwen27 team27
 export SLM_ROOM=800
 for briefs in ${BRIEFS:-fresh said}; do
   for sys in $todo; do
     left=$((limit - SECONDS)); [ $left -gt 300 ] || { say "time limit, $sys on $briefs not started"; continue; }
     say "$sys on $briefs starts"
-    timeout $left python -m slm.swarm.bench.pipeline "$sys" "$out/$sys-$briefs.jsonl" --models "$out/models-$sys.json" --briefs "$briefs" --only "${ONLY:-}" --parallel 4 > "$out/$sys-$briefs.log" 2>&1 < /dev/null
+    timeout $left python -m slm.swarm.bench.pipeline "$sys" "$out/$sys-$briefs.jsonl" --models "$out/models-$sys.json" --briefs "$briefs" --only "${ONLY:-}" --parallel 4 --seed "${SEED:-0}" > "$out/$sys-$briefs.log" 2>&1 < /dev/null
     say "$sys on $briefs ended with code $? (0 is finished, 124 is the time limit)"
     sed -n '/^{/,$p' "$out/$sys-$briefs.log" | tee -a "$out/progress.txt"
     grep -E '^[a-z_]+ [01]{3} ' "$out/$sys-$briefs.log" | cut -d' ' -f1,2 | tr '\n' ' '; echo

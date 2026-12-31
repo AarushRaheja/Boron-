@@ -43,3 +43,17 @@ def test_inputs_in_a_url_come_back_when_the_manager_forgets_them():
     assert _in_url(line, ["port text required"], ["port text required", "day date required"]) == ["day date required"]
     assert _in_url("POST /api/crossings/{id}/board with its plate. Is it full?", [], []) == []
     assert _in_url("GET /api/songs/find?part= lists songs. The part is optional.", [], []) == ["part text"]
+
+
+def test_the_best_system_is_picked_from_what_the_runs_left(tmp_path):
+    import json
+
+    from slm.swarm.bench.pick import rank, read
+    for name, system, wrong, apps in (("T2-small", "small", 1, 20), ("T2-small-r2", "small", 1, 20), ("none-lean", "lean", 2, 20), ("T1-team27", "team27", 0, 5)):
+        (tmp_path / name).mkdir()
+        for briefs, n in (("fresh", apps), ("said", 8)):
+            rows = [{"brief": f"a{i}", "strong": {"f": "bad" if i < wrong else ""}, "open_strong": {"f": "bad" if i < wrong else ""}, "tok_out": 10} for i in range(n)]
+            (tmp_path / name / f"{system}-{briefs}.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    table = rank(read([tmp_path]))
+    assert [x[0] for x in table] == ["T2:small", "none:lean", "T1:team27"]  # one that saw few apps never wins
+    assert table[0][2]["fresh"]["rounds"] == 2
