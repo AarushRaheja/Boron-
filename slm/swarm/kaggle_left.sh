@@ -15,6 +15,7 @@ finish() {
   cat "$out"/{one,two}/cheap-fresh.jsonl > "$out/cheap-fresh.jsonl" 2>/dev/null
   export PATH=/tmp/swarm/bin:$PATH; unset PYTHONPATH
   for f in bigger strong-fresh wild wild-before cheap-new cheap-fresh; do [ -s "$out/$f.jsonl" ] && { echo "== $f"; python -m slm.swarm report "$out/$f.jsonl" --mean; }; done | tee "$out/summary.txt"
+  for f in bigger strong-fresh wild wild-before cheap-new cheap-fresh; do [ -s "$out/$f.jsonl" ] && python -m slm.swarm.bench.table "$out/$f.jsonl"; done > "$out/endpoints.txt"
   tail -n 45 "$out/hints.log"
   say "end"
 }
